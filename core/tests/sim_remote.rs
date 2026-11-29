@@ -11,7 +11,7 @@ use key_common::{PIN, signer};
 use paw_core::sim::remote::steps;
 use paw_core::sim::SimulatedKey;
 use paw_core::sim::remote::SimRemote;
-use paw_core::ffi::sync::Setup;
+use paw_core::setup::Setup;
 use paw_core::files::layout::store_repo_dir;
 use paw_core::setup::SetupState;
 use paw_core::sync::Connection;
@@ -41,7 +41,7 @@ fn clone_tip(host: &SimRemote, key: &Arc<SimulatedKey>) -> String {
     let remote = host.remote().unwrap();
     let connection = Connection::open(&remote, &signer).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    steps::clone(&connection, &remote, &dir.path().join("repo")).unwrap();
+    steps::clone(&connection, &remote, &paw_core::lock::StoreDirs::new(dir.path())).unwrap();
     git2::Repository::open(dir.path().join("repo")).unwrap().head().unwrap().target().unwrap().to_string()
 }
 

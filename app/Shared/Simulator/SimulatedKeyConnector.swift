@@ -6,11 +6,14 @@ import Foundation
 /// answer when read. The controls reach it through the reader the
 /// platform's key was handed to (`KeyReader.simulated`).
 final class SimulatedKeyConnector: KeyConnector, @unchecked Sendable {
+    /// The PIN of a simulated key unless `-pawSimPin` says another.
+    static let defaultPin = "123456"
+
     /// The launch's key, one per launch so PIN tries carry across
     /// operations the way they do on a real key. `KeyLaunchArgument`
     /// configures it. The entry points hand it to `Platform.simulated`.
     static let launched: SimulatedKeyConnector = {
-        let pin = KeyLaunchArgument.simPin.string ?? "123456"
+        let pin = KeyLaunchArgument.simPin.string ?? defaultPin
         let touch = KeyLaunchArgument.simTouch.string == nil || KeyLaunchArgument.simTouch.bool
         let timeout = KeyLaunchArgument.simTouchTimeoutMs.int ?? 15_000
         let key = SimulatedKey(pin: pin, touchRequired: touch, touchTimeoutMs: UInt32(clamping: max(timeout, 0)))
@@ -32,13 +35,6 @@ final class SimulatedKeyConnector: KeyConnector, @unchecked Sendable {
     fileprivate static let pluggedInNotification = Notification.Name("SimulatedKeyConnector.pluggedIn")
 
     let key: SimulatedKey
-
-    /// "Let the next open finish after Cancel": the next task that
-    /// finishes while the sheet follows it ends as if Cancel had been
-    /// tapped just as the card answered, past the point where the core can
-    /// stop it. The sheet closes, and the task's end goes where a late end
-    /// goes. The simulated key cannot be cancelled that late by itself.
-    @MainActor var finishesNextAfterCancel = false
 
     private let connection: @Sendable () -> CardConnection
     private let lock = NSLock()
@@ -110,22 +106,6 @@ final class SimulatedKeyConnector: KeyConnector, @unchecked Sendable {
             return true
         }
     }
-
-    /// `job` as the sheet runs it on this key: with "finish the next open
-    /// after Cancel" set, its next end that is done goes where a late end
-    /// goes, and the sheet closes.
-    @MainActor func adapted<Step>(_ job: KeyJob<Step>) -> KeyJob<Step> {
-        var job = job
-        let ended = job.ended
-        let letGo = job.letGo
-        job.ended = { [weak self] end in
-            guard let self, self.finishesNextAfterCancel, case .done = end else { return ended(end) }
-            self.finishesNextAfterCancel = false
-            letGo(end)
-            return .close
-        }
-        return job
-    }
 }
 
 /// Hears `connector`'s key go in (`plugIn`) until dropped.
@@ -146,17 +126,17 @@ private final class PlugWatch {
 }
 
 final class SimulatedCardConnection: CardConnection, @unchecked Sendable {
-    private let key: SimulatedKey
+    private let key: CardConnection
 
     init(key: SimulatedKey) {
-        self.key = key
+        self.key = key.asConnection()
     }
 
     func transmit(apdu: Data) throws -> Data {
         // A card exchange can take as long as the key's touch timeout: never
         // on the main thread. The UI tests run with this check on.
         assert(!Thread.isMainThread, "card traffic on the main thread")
-        return key.exchange(apdu: apdu)
+        return try key.transmit(apdu: apdu)
     }
 }
 

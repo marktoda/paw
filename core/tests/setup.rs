@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use key_common::{Driver, PIN, WAIT, finish, is_touch, port_with};
-use paw_core::ffi::sync::Setup;
-use paw_core::key::{KeyError, KeyPort, KeyTouch};
+use paw_core::setup::Setup;
+use paw_core::key::{KeyError, KeyPort, KeySlot, KeyTouch};
 use paw_core::task::KeyTaskState;
 use paw_core::sync::address::{AddressProblem, StoreAddress};
 use paw_core::remote::RemoteFailure;
@@ -25,7 +25,7 @@ use paw_core::ssh::SshPublicKey;
 use paw_core::sync::hosts::{self, KnownHosts};
 use paw_core::remote::RefusedReason;
 use paw_core::sync::{Connection, HostKeyPin};
-use paw_core::write::LineStatus;
+use paw_core::write::{Draft, LineStatus, WriteStore};
 use support::{GitServer, git};
 
 /// A key whose slots both ask for a touch as `touch` says.
@@ -170,17 +170,20 @@ fn setup_reads_the_key_checks_the_host_downloads_and_opens_one_entry() {
     // An unknown host: its key is shown before anything else happens.
     let SetupState::ConfirmHost { host, algorithm, fingerprint } = rig.setup.check_host().unwrap() else { panic!() };
     assert_eq!((host.as_str(), algorithm.as_str()), ("127.0.0.1", "ssh-ed25519"));
-    assert_eq!(fingerprint, server.remote().host_key.fingerprint());
+    assert_eq!(fingerprint, server.remote().host_key.fingerprints()[0]);
 
     let state = rig.setup.confirm_host(fingerprint).unwrap();
-    assert_eq!(state, SetupState::NeedPin { address: address(&server), touch: TouchExpectation::Needed });
+    assert_eq!(state, SetupState::NeedPin { address: address(&server) });
+    let session = rig.port.session().unwrap();
+    assert_eq!(session.touch_expectation(KeySlot::Authentication), TouchExpectation::Needed);
     // Checking the host and the key cost no signature and no PIN try.
     assert_eq!(sim.authentication_count(), 0);
     assert_eq!(server.logins(), 0);
 
     let downloading = Driver::helpful(PIN, &sim);
     let state = rig.result(rig.download_by(&downloading)).unwrap();
-    assert_eq!(state, SetupState::TestDecrypt { entries: 29, touch: TouchExpectation::Needed });
+    assert_eq!(state, SetupState::TestDecrypt { entries: 29 });
+    assert_eq!(session.touch_expectation(KeySlot::Decryption), TouchExpectation::Needed);
     assert_eq!(sim.authentication_count(), 1);
     assert!(downloading.saw(|s| matches!(s, KeyTaskState::Working { progress: Some(_) })));
     assert_eq!(git(&rig.repo(), &["rev-parse", "HEAD"]), server.tip());
@@ -197,9 +200,9 @@ fn setup_reads_the_key_checks_the_host_downloads_and_opens_one_entry() {
     // Nothing secret is saved.
     let saved = std::fs::read_to_string(rig.dir.path().join(paw_core::files::layout::SETUP)).unwrap();
     assert!(!saved.contains(PIN), "{saved}");
-    assert!(paw_core::files::layout::is_set_up(rig.dir.path()));
+    assert!(paw_core::setup::is_set_up(&paw_core::lock::StoreDirs::new(rig.dir.path())));
     // Sync can find the store.
-    assert_eq!(paw_core::sync::address::saved_address(rig.dir.path()).unwrap().display(), address(&server));
+    assert_eq!(paw_core::sync::address::saved_address(&paw_core::lock::StoreDirs::new(rig.dir.path())).unwrap().display(), address(&server));
 }
 
 #[test]
@@ -209,11 +212,11 @@ fn a_confirmed_host_is_pinned_and_not_asked_about_again() {
     let mut rig = Rig::new(&sim, &server);
     rig.at_need_pin();
 
-    let pinned = KnownHosts::of(rig.dir.path())
+    let pinned = KnownHosts::of(&paw_core::lock::StoreDirs::new(rig.dir.path()))
         .lookup("127.0.0.1", server.remote().port)
         .unwrap()
         .unwrap();
-    assert_eq!(pinned.fingerprint(), server.remote().host_key.fingerprint());
+    assert_eq!(pinned.fingerprints()[0], server.remote().host_key.fingerprints()[0]);
 
     // Back to CheckHost: now the host is known, so it goes straight on.
     rig.reopen();
@@ -301,7 +304,7 @@ fn a_wrong_pin_reports_the_tries_left_then_the_block() {
 
 #[test]
 fn a_key_nobody_touches_times_out() {
-    let sim = key_common::sim(SimTouch::EachUse, SimTouch::EachUse, Duration::from_millis(1500));
+    let sim = key_common::sim(SimTouch::EachUse, SimTouch::EachUse, Duration::from_millis(1_100));
     let server = GitServer::start(&[sim.ssh_public_key()]);
     push_fixture_store(&server);
     let rig = Rig::new(&sim, &server);
@@ -450,7 +453,7 @@ fn a_store_that_went_missing_after_the_download_is_downloaded_again() {
 #[test]
 fn an_unreadable_state_file_starts_setup_over() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join(paw_core::files::layout::SETUP), format!("{}\n", paw_core::files::layout::SETUP_DONE)).unwrap();
+    std::fs::write(dir.path().join(paw_core::files::layout::SETUP), "step=done\n").unwrap();
 
     assert_eq!(relaunch(dir.path()), SetupState::ReadKey);
 }
@@ -488,7 +491,9 @@ fn a_second_login_within_the_cached_window_does_not_ask_for_a_touch() {
     let error = rig.result(rig.download_by(&first)).unwrap_err();
     assert!(matches!(error, SetupError::Fault { fault: paw_core::fault::Fault::Remote { failure: RemoteFailure::RepositoryMissing { .. } } }), "{error:?}");
     assert_eq!(first.count(is_touch), 1);
-    assert_eq!(rig.setup.state(), SetupState::NeedPin { address: address(&server), touch: TouchExpectation::NotNeeded });
+    assert_eq!(rig.setup.state(), SetupState::NeedPin { address: address(&server) });
+    let session = rig.port.session().unwrap();
+    assert_eq!(session.touch_expectation(KeySlot::Authentication), TouchExpectation::NotNeeded);
 
     let second = Driver::helpful(PIN, &sim);
     rig.result(rig.download_by(&second)).unwrap_err();
@@ -581,7 +586,7 @@ fn every_bundled_key_parses_and_has_the_fingerprint_written_beside_it() {
         assert!(!keys.is_empty(), "{host}");
         for (line, fingerprint) in keys {
             let pin = HostKeyPin::parse(line).unwrap_or_else(|e| panic!("{host}: {line}: {e}"));
-            assert_eq!(pin.fingerprint(), *fingerprint, "{host}:{port}");
+            assert_eq!(pin.fingerprints()[0], *fingerprint, "{host}:{port}");
         }
         let pin = hosts::bundled(host, port).unwrap();
         assert_eq!(pin.fingerprints(), keys.iter().map(|(_, fp)| fp.to_string()).collect::<Vec<_>>());
@@ -629,14 +634,17 @@ fn a_host_with_several_keys_presents_the_pinned_one() {
 #[test]
 fn a_known_hosts_entry_is_only_replaced_by_forgetting_it() {
     let dir = tempfile::tempdir().unwrap();
-    let known = KnownHosts::of(dir.path());
-    known.add("git.example.org", 22, &support::ed25519_host_key()).unwrap();
+    let store = paw_core::lock::StoreDirs::new(dir.path());
+    let known = KnownHosts::of(&store);
+    let held = store.exclusive().unwrap();
+    known.add(&held, "git.example.org", 22, &support::ed25519_host_key()).unwrap();
 
-    assert!(known.add("git.example.org", 22, &support::ecdsa_host_key()).is_err());
-    known.forget("git.example.org", 22).unwrap();
-    known.add("git.example.org", 22, &support::ecdsa_host_key()).unwrap();
+    assert!(known.add(&held, "git.example.org", 22, &support::ecdsa_host_key()).is_err());
+    known.forget(&held, &StoreAddress::parse("git@git.example.org:store.git").unwrap().address).unwrap();
+    known.add(&held, "git.example.org", 22, &support::ecdsa_host_key()).unwrap();
+    drop(held);
     let pin = known.lookup("git.example.org", 22).unwrap().unwrap();
-    assert_eq!(pin.lines(), [HostKeyPin::parse(&support::ecdsa_host_key()).unwrap().lines()[0].clone()]);
+    assert_eq!(pin.fingerprints(), HostKeyPin::parse(&support::ecdsa_host_key()).unwrap().fingerprints());
     assert!(known.lookup("git.example.org", 2222).unwrap().is_none());
 }
 
@@ -689,13 +697,12 @@ fn a_team_line_at_the_top_is_not_bound_to_the_card_that_opened_a_personal_entry(
 
     let state = set_up(&sim, &server);
 
-    let keyring = paw_core::write::Keyring::open(state.path()).unwrap();
+    let keyring = paw_core::write::Keyring::open(&paw_core::lock::StoreDirs::new(state.path())).unwrap();
     assert_eq!(keyring.line_status("team@example.com"), LineStatus::Missing);
     assert!(matches!(keyring.line_status("owner@example.com"), LineStatus::Ready { bound: true, .. }));
     let readiness = open_setup(state.path()).write_readiness().unwrap();
     assert!(!readiness.can_save);
     assert_eq!(readiness.missing_recipients, ["team@example.com"]);
-    assert!(readiness.folders_needing_keys.is_empty(), "{readiness:?}");
 }
 
 #[test]
@@ -710,10 +717,38 @@ fn the_one_line_of_the_gpg_id_that_governs_the_opened_entry_is_bound() {
 
     let state = set_up(&sim, &server);
 
-    let keyring = paw_core::write::Keyring::open(state.path()).unwrap();
+    let keyring = paw_core::write::Keyring::open(&paw_core::lock::StoreDirs::new(state.path())).unwrap();
     assert!(matches!(keyring.line_status("owner@example.com"), LineStatus::Ready { bound: true, .. }));
     let readiness = open_setup(state.path()).write_readiness().unwrap();
     assert!(readiness.can_save, "{readiness:?}");
+}
+
+#[test]
+fn an_executable_gpg_id_is_accepted_at_setup_like_any_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sim = key(SimTouch::Off);
+    let server = GitServer::start(&[sim.ssh_public_key()]);
+    let mine = sim.decryption_key().unwrap();
+    let desktop = server.desktop();
+    std::fs::write(desktop.path().join(".gpg-id"), b"owner@example.com\n").unwrap();
+    std::fs::set_permissions(desktop.path().join(".gpg-id"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(desktop.path().join("bank.gpg"), encrypted_for(&[mine], "mine\n")).unwrap();
+    git(desktop.path(), &["add", "-A"]);
+    git(desktop.path(), &["update-index", "--chmod=+x", ".gpg-id"]);
+    git(desktop.path(), &["commit", "--quiet", "-m", "The store."]);
+    git(desktop.path(), &["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+
+    let state = set_up(&sim, &server);
+
+    let writer = WriteStore::open(state.path());
+    let recipients = writer.folder_recipients("").unwrap();
+    assert!(recipients.confirmed && !recipients.changed && recipients.writable, "{recipients:?}");
+    let mut draft = Draft::new("");
+    draft.set_name("new-site");
+    draft.set_password("a new password");
+    writer.save(&draft).unwrap();
+    assert!(state.path().join("repo/new-site.gpg").is_file());
 }
 
 #[test]
@@ -735,7 +770,7 @@ fn nothing_is_bound_when_the_opened_entry_does_not_name_the_card() {
 
     let state = set_up(&sim, &server);
 
-    let keyring = paw_core::write::Keyring::open(state.path()).unwrap();
+    let keyring = paw_core::write::Keyring::open(&paw_core::lock::StoreDirs::new(state.path())).unwrap();
     assert_eq!(keyring.line_status("owner@example.com"), LineStatus::Missing);
     let readiness = open_setup(state.path()).write_readiness().unwrap();
     assert_eq!(readiness.missing_recipients, ["owner@example.com"]);

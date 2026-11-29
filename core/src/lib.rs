@@ -12,7 +12,7 @@ pub mod clock;
 pub mod copies;
 pub mod entry;
 pub mod fault;
-pub mod ffi;
+pub mod fingerprint;
 pub mod path;
 pub mod recipients;
 pub mod remote;
@@ -31,6 +31,7 @@ pub mod lock;
 pub mod otp;
 pub mod open;
 pub mod github;
+mod git_transport;
 pub mod write;
 
 uniffi::setup_scaffolding!();

@@ -7,17 +7,14 @@ import XCTest
 /// simulated key of the test's own (no touch unless `touch`), whose first
 /// `failingReads` reads fail. `writable` sets the store up through the
 /// simulated git host, so it can be written and synced.
-///
-/// One class per file in this target, named as the file: scripts/ci-test.sh
-/// finds a unit test class named in `PAW_ONLY` by its file.
 @MainActor
 final class Fixture {
     static let pin = FixtureSession.pin
     static let githubPassword = "tidal-Quartz-88-ferns"
 
     let key: SimulatedKey
-    /// The key as the platform has it: "finish the next open after
-    /// Cancel", and "let the key answer" after reads that failed.
+    /// The key as the platform has it: "let the key answer" after reads
+    /// that failed.
     let keys: SimulatedKeyConnector
     let clock: SimClock
     let keystore: SimKeystore

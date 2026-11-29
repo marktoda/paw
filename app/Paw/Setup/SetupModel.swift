@@ -52,7 +52,6 @@ struct SetupProblem: Equatable {
         let action: Action
     }
 
-    var kind: ErrorRow.Kind = .error
     let problem: String
     let nextStep: String
     /// Lines to read closely, such as fingerprints or the host's own words.
@@ -90,8 +89,14 @@ final class SetupModel {
         let recipients: Int
     }
 
+    /// A plain step under way. `line` says it under the screen, e.g.
+    /// "Checking github.com…"; a step such as Back says nothing.
+    struct Working: Equatable {
+        let line: String?
+    }
+
     let setup: Setup
-    let repoPath: String
+    let stateDir: String
     /// Shared with Home afterwards, so the PIN typed here is still held.
     let keyPort: KeyPort
     let reader: KeyReader
@@ -107,10 +112,9 @@ final class SetupModel {
     private(set) var notAccepted: KeyNotAccepted?
     var problem: SetupProblem?
     /// The core's sentence about the address as typed.
-    var addressProblem: String?
-    /// A plain step under way, e.g. "Checking github.com…".
-    private(set) var working: String?
-    var addressText = ""
+    private(set) var addressProblem: String?
+    private(set) var working: Working?
+    private var typedAddress = ""
     private var sheetPurpose: SetupSheet.Purpose = .download
     private(set) var readiness: SetupWriteReadiness?
     private(set) var storeFacts: StoreFacts?
@@ -121,13 +125,16 @@ final class SetupModel {
     /// "Set up", Plug in or Try again asked for the key to be read: the
     /// next read that works is setup's first step.
     @ObservationIgnored private var readingKey = false
+    /// The entry the last check opens, as its task says: the key sheet's
+    /// words name it.
+    @ObservationIgnored private var checkedEntry: String?
 
     private let workQueue = DispatchQueue(label: "paw-setup", qos: .userInitiated)
 
-    init(setup: Setup, repoPath: String, keyPort: KeyPort, keys: any KeyConnector,
+    init(setup: Setup, stateDir: String, keyPort: KeyPort, keys: any KeyConnector,
          finished: @escaping () -> Void, startOver: @escaping () -> Void) {
         self.setup = setup
-        self.repoPath = repoPath
+        self.stateDir = stateDir
         self.keyPort = keyPort
         let reader = KeyReader(port: keyPort, source: keys)
         self.reader = reader
@@ -137,16 +144,13 @@ final class SetupModel {
         let state = setup.state()
         self.state = state
         started = state != .readKey
-        if case .checkHost(let address, _) = state {
-            addressText = address
-        }
+        fillAddressField()
         if case .done = state {
             learnAboutStore()
         }
         reader.onRead = { [weak self] read in
             self?.keyWasRead(read)
         }
-        // A key already in is read now; a failure shows on Plug in.
         reader.watch()
     }
 
@@ -166,7 +170,7 @@ final class SetupModel {
     /// Why the key in could not be read (its session not opened), or that
     /// this iPhone can't read one, for the Plug in screen.
     var attachProblem: KeyErrorWords? {
-        reader.problem.map { KeyErrorWords($0, table: .app) }
+        reader.problemWords(table: .app)
     }
 
     /// The key was read, or reading it failed. On Plug in, a key read is
@@ -181,30 +185,22 @@ final class SetupModel {
             // The reader keeps the failure for Plug in to say.
             if asked { working = nil }
         case .success(let session):
-            guard screen == .plugIn, sheet == nil, asked || working == nil else { return }
+            guard screen == .plugIn, sheet == nil, asked || !busy else { return }
             stepThroughKey(session)
         }
     }
 
-    /// "Try again" under the attach problem on Plug in.
-    func retryAttach() {
-        if screen == .plugIn {
-            readKey()
-        } else {
-            reader.retry()
-        }
-    }
-
-    /// The setup flow is back in the foreground: the session hears of it
-    /// (it may drop a PIN held too long), and a key that is in but was not
-    /// read is read again.
-    func foregrounded() {
-        keyPort.session()?.noteForegrounded()
-        guard keyPresent, keyPort.session() == nil, working == nil else { return }
-        if screen == .plugIn, sheet == nil {
-            readKey()
-        } else if started || state != .readKey {
-            reader.read()
+    /// The setup flow went to the background or came back (`KeyReader`).
+    /// A key that is in but was not read is read on coming back: on Plug
+    /// in as setup's first step, and not on the welcome screen.
+    func scenePhaseChanged(_ phase: ScenePhase) {
+        reader.scenePhaseChanged(phase) { [self] in
+            guard !busy else { return }
+            if screen == .plugIn, sheet == nil {
+                readKey()
+            } else if started || state != .readKey {
+                reader.read()
+            }
         }
     }
 
@@ -221,13 +217,51 @@ final class SetupModel {
             return .address(notice: notice)
         case .confirmHost(let host, let algorithm, let fingerprint):
             return .confirmHost(host: host, algorithm: algorithm, fingerprint: fingerprint)
-        case .needPin(let address, _):
+        case .needPin(let address):
             return .download(address: address)
-        case .testDecrypt(let entries, _):
+        case .testDecrypt(let entries):
             return .check(entries: entries)
         case .done(let opened, let entries):
             return .done(opened: opened, entries: entries)
         }
+    }
+
+    /// A plain step is under way: no other starts.
+    var busy: Bool {
+        working != nil
+    }
+
+    /// The address as typed. Changing it clears what the core said about
+    /// the last one.
+    var addressText: String {
+        get { typedAddress }
+        set {
+            guard newValue != typedAddress else { return }
+            typedAddress = newValue
+            addressProblem = nil
+        }
+    }
+
+    /// Connect can be tapped: an address is typed and nothing is under way.
+    var canConnect: Bool {
+        !busy && !trimmedAddress.isEmpty
+    }
+
+    private var trimmedAddress: String {
+        addressText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The field shows the address setup has, once it has one.
+    private func fillAddressField() {
+        if case .checkHost(let address, _) = state {
+            addressText = address
+        }
+    }
+
+    /// After the host's identity changed, the only way on is to start
+    /// again: nothing invites another download.
+    var canDownload: Bool {
+        problem?.action != .startOver
     }
 
     /// The host of the address set, for sentences: "github.com".
@@ -238,7 +272,7 @@ final class SetupModel {
     /// The address setup has, else the one typed.
     private var addressSet: String {
         switch state {
-        case .checkHost(let set, _), .needPin(let set, _): set
+        case .checkHost(let set, _), .needPin(let set): set
         default: addressText
         }
     }
@@ -246,9 +280,8 @@ final class SetupModel {
     /// What paw makes of the address as typed, for the line under the
     /// field; `nil` while it can't be read (the reason shows after Connect).
     var addressReading: AddressReading? {
-        let typed = addressText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !typed.isEmpty else { return nil }
-        return readStoreAddress(text: typed)
+        guard !trimmedAddress.isEmpty else { return nil }
+        return readStoreAddress(text: trimmedAddress)
     }
 
     /// "Set up" on the welcome screen: on to the key.
@@ -258,19 +291,17 @@ final class SetupModel {
         readKey()
     }
 
-    /// Reads the plugged-in key: no PIN, no touch. A session already open
-    /// is kept, with the PIN it holds.
     func readKey() {
-        guard keyPresent, working == nil else { return }
+        guard keyPresent, !busy else { return }
         problem = nil
-        working = "Reading your key\u{2026}"
+        working = Working(line: "Reading your key\u{2026}")
         readingKey = true
         reader.retry()
     }
 
     private func stepThroughKey(_ session: KeySession) {
         problem = nil
-        working = "Reading your key\u{2026}"
+        working = Working(line: "Reading your key\u{2026}")
         let setup = setup
         let handoff = Handoff(value: session)
         workQueue.async {
@@ -309,6 +340,7 @@ final class SetupModel {
     /// "Connect": the core reads the address, then checks the host and asks
     /// whether it accepts the key. No PIN, no touch.
     func connectToHost() {
+        guard canConnect else { return }
         addressProblem = nil
         problem = nil
         let typed = addressText
@@ -319,7 +351,13 @@ final class SetupModel {
         }
     }
 
-    /// "Trust this server" on the host's fingerprint.
+    /// An address chosen elsewhere (from GitHub): connects as if typed.
+    func use(address: String) {
+        addressText = address
+        connectToHost()
+    }
+
+    /// "Trust this key" on the host's fingerprint.
     func trustHost(fingerprint: String) {
         problem = nil
         run("Checking \(host)\u{2026}") { setup in
@@ -356,10 +394,8 @@ final class SetupModel {
         problem = nil
         run(nil) { setup in
             try setup.usePortFallback()
-        } then: { [weak self] state in
-            if case .checkHost(let address, _) = state {
-                self?.addressText = address
-            }
+        } then: { [weak self] _ in
+            self?.fillAddressField()
         }
     }
 
@@ -387,10 +423,8 @@ final class SetupModel {
                 run(nil) { setup in try setup.back() }
             }
         case .confirmHost, .download, .check:
-            run(nil) { setup in try setup.back() } then: { [weak self] state in
-                if case .checkHost(let address, _) = state {
-                    self?.addressText = address
-                }
+            run(nil) { setup in try setup.back() } then: { [weak self] _ in
+                self?.fillAddressField()
             }
         }
     }
@@ -441,8 +475,8 @@ final class SetupModel {
                      _ work: @escaping @Sendable (Setup) throws -> SetupState,
                      then: @escaping (SetupState) -> Void = { _ in },
                      failed: ((Error) -> Void)? = nil) {
-        guard working == nil else { return }
-        working = message ?? ""
+        guard !busy else { return }
+        working = Working(line: message)
         let setup = setup
         let time = BackgroundTime.begin("Setup")
         workQueue.async {
@@ -494,10 +528,8 @@ final class SetupModel {
     }
 
     private var entryName: String {
-        if case .checkKey(let entry?)? = keyTask.taskPurpose, !entry.isEmpty {
-            return EntryRef(path: entry).name
-        }
-        return "your store"
+        guard let checkedEntry, !checkedEntry.isEmpty else { return StoreWords.asEntry }
+        return EntryRef(path: checkedEntry).name
     }
 
     /// Setup's step after a key task: the core may have moved on, or put
@@ -518,7 +550,7 @@ final class SetupModel {
             unread = true
         }
         do {
-            let store = try PassStore(dir: repoPath)
+            let store = try PassStore(stateDir: stateDir)
             let recipients: [String]
             do {
                 recipients = try store.recipients(folder: "")
@@ -571,14 +603,20 @@ extension SetupModel {
         let setup = setup
         let port = keyPort
         return KeyJob(
-            begin: { listener in
-                switch purpose {
+            begin: { [weak self] listener in
+                let task = switch purpose {
                 case .download: setup.downloadWithKey(port: port, listener: listener)
                 case .check: setup.testDecryptWithKey(port: port, listener: listener)
                 }
+                if case .checkKey(let entry) = task.purpose() {
+                    self?.checkedEntry = entry
+                } else {
+                    self?.checkedEntry = nil
+                }
+                return task
             },
             words: { [weak self] in
-                KeyErrorWords.Context(entry: self?.entryName ?? "your store")
+                KeyErrorWords.Context(entry: self?.entryName ?? StoreWords.asEntry)
             },
             working: { [weak self] progress in
                 self?.working(purpose, progress) ?? ("", nil)

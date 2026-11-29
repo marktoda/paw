@@ -13,7 +13,8 @@ use std::process::{Command, Stdio};
 use paw_core::files::content_id;
 use paw_core::entry::EntryDoc;
 use paw_core::recipients::{Recipient, entry_recipients};
-use paw_core::write::{EntryDraft, Keyring, WriteError, WriteStore};
+use paw_core::lock::StoreDirs;
+use paw_core::write::{Draft, Keyring, WriteError, WriteStore};
 use pgp::composed::{Deserializable, SignedPublicKey};
 use pgp::packet::{PubKeyInner, PublicKey};
 use pgp::types::KeyDetails;
@@ -126,12 +127,16 @@ impl Store {
         std::fs::write(repo.join(".gpg-id"), gpg_id).unwrap();
         git(&repo, &["add", ".gpg-id"]);
         git(&repo, &["commit", "--quiet", "-m", "Set the store's key."]);
-        Keyring::open(&state).unwrap().accept_all_recipients_at_setup(&paw_core::lock::StoreLock::for_repo(&repo).exclusive().unwrap(), &repo).unwrap();
+        Keyring::open(&StoreDirs::new(&state)).unwrap().accept_all_recipients_at_setup(&StoreDirs::new(&state).exclusive().unwrap()).unwrap();
         Self { _root: root, state, repo }
     }
 
     fn write(&self) -> WriteStore {
-        WriteStore::new(&self.state, &self.repo)
+        WriteStore::open(&self.state)
+    }
+
+    fn dirs(&self) -> StoreDirs {
+        StoreDirs::new(&self.state)
     }
 
     fn file(&self, entry: &str) -> Vec<u8> {
@@ -147,17 +152,17 @@ impl Store {
         let key = PubKeyInner::new(subkey.version(), subkey.algorithm(), subkey.created_at(), None, subkey.public_params().clone())
             .and_then(PublicKey::from_inner)
             .unwrap();
-        let mut keyring = Keyring::open(&self.state).unwrap();
-        let held = keyring.lock().exclusive().unwrap();
+        let mut keyring = Keyring::open(&self.dirs()).unwrap();
+        let held = self.dirs().exclusive().unwrap();
         let fingerprint = keyring.pin_card_key(&held, &key).unwrap();
         for line in lines {
-            support::bind_recipient(&self.state, line, &fingerprint);
+            support::bind_recipient(&self.state, line, fingerprint.as_str());
         }
     }
 }
 
-fn new_entry(folder: &str, name: &str, password: &str) -> EntryDraft {
-    let mut draft = EntryDraft::new(folder);
+fn new_entry(folder: &str, name: &str, password: &str) -> Draft {
+    let mut draft = Draft::new(folder);
     draft.set_name(name);
     draft.set_password(password);
     draft
@@ -248,7 +253,7 @@ fn an_entry_written_by_gpg_and_edited_by_paw_differs_only_in_the_edited_line() {
 
     let ciphertext = store.file("Bank/acme");
     let opened = EntryDoc::parse(gpg.decrypt(&ciphertext).0.into_bytes()).unwrap();
-    let mut draft = EntryDraft::edit("Bank/acme", opened, content_id(&ciphertext));
+    let mut draft = Draft::edit("Bank/acme", opened, content_id(&ciphertext));
     draft.set_field("security answer", "Rex");
     store.write().save(&draft).unwrap();
 

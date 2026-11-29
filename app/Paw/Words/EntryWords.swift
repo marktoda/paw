@@ -5,6 +5,22 @@ import Foundation
     "Clears in \(Int(Clipboard.lifetime)) seconds."
 }
 
+/// A folder as the screens name it: its name, or `top` for the top of the
+/// store.
+enum FolderWords {
+    static let top = "Not in a folder"
+
+    static func place(_ folder: String) -> String {
+        folder.isEmpty ? top : folder
+    }
+}
+
+/// The store where a sentence names an entry, as a key error does for a
+/// sync or setup: "your store".
+enum StoreWords {
+    static let asEntry = "your store"
+}
+
 /// Lock now's toast: how many passwords need the key again.
 func lockedToast(ended: Int) -> String {
     "Locked. \(passwordCount(ended)) \(ended == 1 ? "needs" : "need") your key again."
@@ -28,6 +44,15 @@ extension Recipient {
         case .keyId: return "key ID \(grouped)"
         case .fingerprint: return "key \(grouped)"
         case .hidden: return "a hidden recipient"
+        }
+    }
+
+    /// "key ID 123456789ABCDEF", as the entry's file names it.
+    var written: String {
+        switch self {
+        case .keyId(let id): "key ID \(id)"
+        case .fingerprint(let fingerprint): "key \(fingerprint)"
+        case .hidden: "a hidden recipient"
         }
     }
 

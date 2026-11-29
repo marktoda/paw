@@ -13,17 +13,19 @@ use std::sync::Arc;
 
 use paw_core::copies::{CopyCache, CopyStatus};
 use paw_core::files::content_id;
+use paw_core::fingerprint::Fingerprint;
 use paw_core::entry::EntryDoc;
 use paw_core::entry::opened::OpenedEntry;
-use paw_core::ffi::write::StoreWriter;
+use paw_core::write::StoreWriter;
 use paw_core::recipients::{Recipient, entry_recipients};
 use paw_core::sim::SimulatedKey;
 use paw_core::store::PassStore;
 use paw_core::sim::copies::{SimClock, SimKeystore};
 use paw_core::sync::ChangeKind;
 use paw_core::sync::queue;
+use paw_core::lock::StoreDirs;
 use paw_core::write::{
-    DraftField, EntryDraft, FolderRecipients, Keyring, LineStatus, WriteError, WriteStore,
+    DraftField, Draft, FolderRecipients, Keyring, LineStatus, WriteError, WriteStore,
 };
 use pgp::packet::PublicKey;
 use pgp::types::KeyDetails;
@@ -34,6 +36,10 @@ const MARKER: &str = "PLAINTEXT-MARKER-5f1c";
 
 fn card() -> Arc<SimulatedKey> {
     SimulatedKey::new(PIN.into(), false, 50)
+}
+
+fn card_fingerprint() -> Fingerprint {
+    Fingerprint::parse(&card().fingerprint_hex()).unwrap()
 }
 
 fn card_key() -> PublicKey {
@@ -54,11 +60,15 @@ struct Store {
 
 impl Store {
     fn write(&self) -> WriteStore {
-        WriteStore::new(&self.state, &self.repo)
+        WriteStore::open(&self.state)
+    }
+
+    fn dirs(&self) -> StoreDirs {
+        StoreDirs::new(&self.state)
     }
 
     fn keyring(&self) -> Keyring {
-        Keyring::open(&self.state).unwrap()
+        Keyring::open(&self.dirs()).unwrap()
     }
 
     fn git(&self, args: &[&str]) -> String {
@@ -87,7 +97,7 @@ impl Store {
     }
 
     fn queued(&self) -> Vec<(ChangeKind, String, Option<String>)> {
-        queue::unpushed(&self.repo).unwrap().into_iter().map(|i| (i.kind, i.entry, i.previous)).collect()
+        queue::unpushed(&self.dirs()).unwrap().into_iter().map(|i| (i.kind, i.entry, i.previous)).collect()
     }
 
     fn clean(&self) {
@@ -121,9 +131,9 @@ fn store_with(gpg_id: &str, files: &[(&str, &[u8])]) -> Store {
     let state = root.path().join("state");
     let repo = state.join(paw_core::files::layout::REPO);
     git(root.path(), &["clone", "--quiet", bare.to_str().unwrap(), repo.to_str().unwrap()]);
-    let mut keyring = Keyring::open(&state).unwrap();
-    keyring.pin_card_key(&keyring.lock().exclusive().unwrap(), &card_key()).unwrap();
-    keyring.accept_all_recipients_at_setup(&keyring.lock().exclusive().unwrap(), &repo).unwrap();
+    let mut keyring = Keyring::open(&StoreDirs::new(&state)).unwrap();
+    keyring.pin_card_key(&StoreDirs::new(&state).exclusive().unwrap(), &card_key()).unwrap();
+    keyring.accept_all_recipients_at_setup(&StoreDirs::new(&state).exclusive().unwrap()).unwrap();
     Store { root, state, repo }
 }
 
@@ -143,16 +153,16 @@ fn store() -> Store {
     )
 }
 
-fn new_entry(folder: &str, name: &str, password: &str) -> EntryDraft {
-    let mut draft = EntryDraft::new(folder);
+fn new_entry(folder: &str, name: &str, password: &str) -> Draft {
+    let mut draft = Draft::new(folder);
     draft.set_name(name);
     draft.set_password(password);
     draft
 }
 
-fn open(s: &Store, entry: &str) -> EntryDraft {
+fn open(s: &Store, entry: &str) -> Draft {
     let doc = EntryDoc::parse(s.decrypt(entry).into_bytes()).unwrap();
-    EntryDraft::edit(entry, doc, content_id(&s.file(entry)))
+    Draft::edit(entry, doc, content_id(&s.file(entry)))
 }
 
 /// Every file under `dir`, with its path.
@@ -229,7 +239,7 @@ fn a_gpg_id_naming_the_primary_key_needs_the_setup_binding_for_the_card() {
     ));
 
     // Setup, after the test decrypt of an entry for the card succeeded.
-    let bound = s.keyring().bind_card_for_opened_entry(&paw_core::lock::StoreLock::for_repo(&s.repo).exclusive().unwrap(), &s.repo, &card().fingerprint_hex(), "x", &encrypted("pw\n")).unwrap();
+    let bound = s.keyring().bind_card_for_opened_entry(&s.dirs().exclusive().unwrap(), &card_fingerprint(), "x", &encrypted("pw\n")).unwrap();
     assert_eq!(bound, std::slice::from_ref(&primary));
     assert_eq!(
         s.write().folder_recipients("").unwrap().lines[0].status,
@@ -246,7 +256,7 @@ fn a_gpg_id_naming_the_primary_key_needs_the_setup_binding_for_the_card() {
 fn the_card_binding_needs_one_open_line() {
     let s = store_with("AAAA1111\nBBBB2222\n", &[]);
     // Two lines no key satisfies: paw cannot tell which is the card's.
-    let bound = s.keyring().bind_card_for_opened_entry(&paw_core::lock::StoreLock::for_repo(&s.repo).exclusive().unwrap(), &s.repo, &card().fingerprint_hex(), "x", &encrypted("pw\n")).unwrap();
+    let bound = s.keyring().bind_card_for_opened_entry(&s.dirs().exclusive().unwrap(), &card_fingerprint(), "x", &encrypted("pw\n")).unwrap();
     assert!(bound.is_empty());
     assert!(matches!(
         s.write().save(&new_entry("", "x", "pw")).unwrap_err(),
@@ -271,14 +281,15 @@ fn a_changed_gpg_id_stops_saving_until_it_is_accepted() {
 
     let error = s.write().save(&new_entry("Work", "b", "pw")).unwrap_err();
     assert!(
-        matches!(&error, WriteError::RecipientsChanged { gpg_id, before_gpg_id: Some(was), before, after }
-            if gpg_id == ".gpg-id" && was == ".gpg-id" && *before == [fpr.clone()] && *after == [fpr[24..].to_owned()]),
+        matches!(&error, WriteError::RecipientsChanged { gpg_id, before, after }
+            if gpg_id == ".gpg-id" && *before == [fpr.clone()] && *after == [fpr[24..].to_owned()]),
         "{error:?}"
     );
+    assert_eq!(s.write().folder_recipients("Work").unwrap().accepted_gpg_id.as_deref(), Some(".gpg-id"));
     assert!(s.write().folder_recipients("Work").unwrap().changed);
     assert_eq!(s.head(), head);
 
-    s.keyring().accept_recipients(&paw_core::lock::StoreLock::for_repo(&s.repo).exclusive().unwrap(), &s.repo, "Work").unwrap();
+    s.keyring().accept_recipients(&s.dirs().exclusive().unwrap(), "Work").unwrap();
     s.write().save(&new_entry("Work", "b", "pw")).unwrap();
 }
 
@@ -299,17 +310,18 @@ fn a_gpg_id_a_pull_adds_deeper_stops_saving_in_that_subtree_until_accepted() {
     for folder in ["Work", "Work/Team"] {
         let error = s.write().save(&new_entry(folder, "b", "pw")).unwrap_err();
         assert!(
-            matches!(&error, WriteError::RecipientsChanged { gpg_id, before_gpg_id: Some(was), before, after }
-                if gpg_id == "Work/.gpg-id" && was == ".gpg-id" && *before == [fpr.clone()] && *after == [fpr[24..].to_owned()]),
+            matches!(&error, WriteError::RecipientsChanged { gpg_id, before, after }
+                if gpg_id == "Work/.gpg-id" && *before == [fpr.clone()] && *after == [fpr[24..].to_owned()]),
             "{folder}: {error:?}"
         );
+        assert_eq!(s.write().folder_recipients(folder).unwrap().accepted_gpg_id.as_deref(), Some(".gpg-id"));
         assert!(!s.write().folder_recipients(folder).unwrap().writable);
     }
     // Folders the new file does not govern are as they were.
     s.write().save(&new_entry("Personal", "b", "pw")).unwrap();
     s.write().save(&new_entry("", "c", "pw")).unwrap();
 
-    s.keyring().accept_recipients(&paw_core::lock::StoreLock::for_repo(&s.repo).exclusive().unwrap(), &s.repo, "Work").unwrap();
+    s.keyring().accept_recipients(&s.dirs().exclusive().unwrap(), "Work").unwrap();
     s.write().save(&new_entry("Work", "b", "pw")).unwrap();
     s.write().save(&new_entry("Work/Team", "b", "pw")).unwrap();
     assert_eq!(s.decrypt("Work/Team/b"), "pw\n");
@@ -324,13 +336,14 @@ fn a_gpg_id_a_pull_removes_stops_saving_in_that_subtree_until_accepted() {
 
     let error = s.write().save(&new_entry("Work/Team", "b", "pw")).unwrap_err();
     assert!(
-        matches!(&error, WriteError::RecipientsChanged { gpg_id, before_gpg_id: Some(was), before, after }
-            if gpg_id == ".gpg-id" && was == "Work/.gpg-id" && *before == [fpr[24..].to_owned()] && *after == [fpr.clone()]),
+        matches!(&error, WriteError::RecipientsChanged { gpg_id, before, after }
+            if gpg_id == ".gpg-id" && *before == [fpr[24..].to_owned()] && *after == [fpr.clone()]),
         "{error:?}"
     );
+    assert_eq!(s.write().folder_recipients("Work/Team").unwrap().accepted_gpg_id.as_deref(), Some("Work/.gpg-id"));
     s.write().save(&new_entry("Personal", "b", "pw")).unwrap();
 
-    s.keyring().accept_recipients(&paw_core::lock::StoreLock::for_repo(&s.repo).exclusive().unwrap(), &s.repo, "Work").unwrap();
+    s.keyring().accept_recipients(&s.dirs().exclusive().unwrap(), "Work").unwrap();
     s.write().save(&new_entry("Work/Team", "b", "pw")).unwrap();
     s.write().save(&new_entry("Work", "c", "pw")).unwrap();
     // Putting the file back is a change again.
@@ -342,16 +355,16 @@ fn a_gpg_id_a_pull_removes_stops_saving_in_that_subtree_until_accepted() {
 fn nothing_is_saved_before_setup_accepts_who_can_open_the_store() {
     let s = store();
     std::fs::remove_file(s.state.join(paw_core::files::layout::RECIPIENTS)).unwrap();
-    s.keyring().pin_card_key(&paw_core::lock::StoreLock::for_repo(&s.repo).exclusive().unwrap(), &card_key()).unwrap();
+    s.keyring().pin_card_key(&s.dirs().exclusive().unwrap(), &card_key()).unwrap();
     let head = s.head();
     assert!(matches!(s.write().save(&new_entry("Work", "a", "pw")).unwrap_err(), WriteError::RecipientsNotConfirmed));
     assert!(!s.write().folder_recipients("Work").unwrap().writable);
     // Saving does not accept anything by itself, and accepting one folder
     // is not setup.
-    assert!(matches!(s.keyring().accept_recipients(&paw_core::lock::StoreLock::for_repo(&s.repo).exclusive().unwrap(), &s.repo, "Work").unwrap_err(), WriteError::RecipientsNotConfirmed));
+    assert!(matches!(s.keyring().accept_recipients(&s.dirs().exclusive().unwrap(), "Work").unwrap_err(), WriteError::RecipientsNotConfirmed));
     assert_eq!(s.head(), head);
 
-    s.keyring().accept_all_recipients_at_setup(&paw_core::lock::StoreLock::for_repo(&s.repo).exclusive().unwrap(), &s.repo).unwrap();
+    s.keyring().accept_all_recipients_at_setup(&s.dirs().exclusive().unwrap()).unwrap();
     s.write().save(&new_entry("Work", "a", "pw")).unwrap();
 }
 
@@ -368,7 +381,7 @@ fn adding_commits_one_file_with_pass_wording_as_paw() {
 
     assert_eq!(saved.entry, "Work/gitlab.com");
     assert_eq!(saved.commits.len(), 1);
-    assert_eq!(saved.content_id, content_id(&s.file("Work/gitlab.com")));
+    assert_eq!(saved.opened.as_ref().unwrap().content_id(), &content_id(&s.file("Work/gitlab.com")));
     assert_eq!(
         s.last_commit(),
         (vec!["A\tWork/gitlab.com.gpg".into()], "Add given password for Work/gitlab.com to store.".into())
@@ -381,7 +394,7 @@ fn adding_commits_one_file_with_pass_wording_as_paw() {
 #[test]
 fn a_generated_password_is_committed_as_generated_and_new_folders_appear() {
     let s = store();
-    let mut draft = EntryDraft::new("Bank/cards");
+    let mut draft = Draft::new("Bank/cards");
     draft.set_name("credit");
     let password = draft.generate_password(&Default::default()).unwrap();
 
@@ -455,7 +468,7 @@ fn an_edit_rewrites_only_the_changed_line_and_commits_it_as_an_edit() {
         s.last_commit(),
         (vec!["M\tWork/github.com.gpg".into()], "Edit password for Work/github.com using paw.".into())
     );
-    assert_eq!(saved.content_id, content_id(&s.file("Work/github.com")));
+    assert_eq!(saved.opened.as_ref().unwrap().content_id(), &content_id(&s.file("Work/github.com")));
 }
 
 #[test]
@@ -464,7 +477,7 @@ fn an_unchanged_edit_commits_nothing() {
     let head = s.head();
     let saved = s.write().save(&open(&s, "Work/github.com")).unwrap();
     assert!(saved.commits.is_empty());
-    assert_eq!(saved.content_id, content_id(&s.file("Work/github.com")));
+    assert_eq!(saved.opened.as_ref().unwrap().content_id(), &content_id(&s.file("Work/github.com")));
     assert_eq!(s.head(), head);
 }
 
@@ -557,9 +570,9 @@ fn store_with_shared_folder() -> (Store, String) {
     let other = paw_core::sim::fixture::other_key().unwrap();
     let other_fpr = hex(other.fingerprint().as_bytes());
     s.desktop("Shared/.gpg-id", format!("{}\n{other_fpr}\n", card().fingerprint_hex()).as_bytes());
-    s.keyring().pin_card_key(&paw_core::lock::StoreLock::for_repo(&s.repo).exclusive().unwrap(), &other).unwrap();
+    s.keyring().pin_card_key(&s.dirs().exclusive().unwrap(), &other).unwrap();
     // The folder arrived after setup: the person has seen and accepted it.
-    s.keyring().accept_recipients(&paw_core::lock::StoreLock::for_repo(&s.repo).exclusive().unwrap(), &s.repo, "Shared").unwrap();
+    s.keyring().accept_recipients(&s.dirs().exclusive().unwrap(), "Shared").unwrap();
     (s, other_fpr)
 }
 
@@ -577,7 +590,7 @@ fn a_move_to_other_recipients_re_encrypts() {
         [Recipient::KeyId { id: card_fpr[24..].into() }, Recipient::KeyId { id: other_fpr[24..].into() }]
     );
     assert_eq!(s.decrypt("Shared/github.com"), "old-pw\nlogin: you@example.com\notpauth://totp/x?secret=A\nnote\n");
-    assert_eq!(saved.content_id, content_id(&s.file("Shared/github.com")));
+    assert_eq!(saved.opened.as_ref().unwrap().content_id(), &content_id(&s.file("Shared/github.com")));
     let (files, message) = s.last_commit();
     assert_eq!(message, "Rename Work/github.com to Shared/github.com.");
     assert_eq!(files.len(), 2);
@@ -595,7 +608,7 @@ fn a_move_to_a_folder_missing_a_key_is_refused_even_when_open() {
     // Not yet accepted: that comes first.
     let error = move_entry(&s.write(), "Work/github.com", "Shared/github.com", Some(&doc)).unwrap_err();
     assert!(matches!(error, WriteError::RecipientsChanged { .. }), "{error:?}");
-    s.keyring().accept_recipients(&paw_core::lock::StoreLock::for_repo(&s.repo).exclusive().unwrap(), &s.repo, "Shared").unwrap();
+    s.keyring().accept_recipients(&s.dirs().exclusive().unwrap(), "Shared").unwrap();
     let error = move_entry(&s.write(), "Work/github.com", "Shared/github.com", Some(&doc)).unwrap_err();
 
     assert!(matches!(error, WriteError::MissingRecipients { missing, .. } if missing == ["backup@example.com"]));
@@ -635,7 +648,7 @@ fn every_change_is_in_the_queue_with_its_kind_newest_first() {
          Edit password for Work/github.com using paw.\n\nM\tWork/github.com.gpg\n\
          Add given password for Work/new to store.\n\nA\tWork/new.gpg"
     );
-    let items = queue::unpushed(&s.repo).unwrap();
+    let items = queue::unpushed(&s.dirs()).unwrap();
     assert!(items.windows(2).all(|pair| pair[0].when >= pair[1].when));
     assert!(items[0].when > 1_700_000_000);
 }
@@ -646,13 +659,13 @@ fn each_change_can_be_undone_newest_first() {
     let pushed = s.head();
     five_changes(&s);
 
-    queue::undo_last(&s.repo).unwrap();
+    queue::undo_last(&s.dirs()).unwrap();
     assert!(s.repo.join("Work/new.gpg").exists() && !s.repo.join("Work/newer.gpg").exists());
-    queue::undo_last(&s.repo).unwrap();
+    queue::undo_last(&s.dirs()).unwrap();
     assert_eq!(s.decrypt("Work/Jira"), "jira-pw\n");
-    queue::undo_last(&s.repo).unwrap();
+    queue::undo_last(&s.dirs()).unwrap();
     assert!(s.decrypt("Work/github.com").starts_with("old-pw\n"));
-    queue::undo_last(&s.repo).unwrap();
+    queue::undo_last(&s.dirs()).unwrap();
     assert!(!s.repo.join("Work/new.gpg").exists());
     assert_eq!(s.head(), pushed);
     s.clean();
@@ -663,14 +676,14 @@ fn one_change_can_be_discarded_and_everything_can_be_discarded() {
     let s = store();
     let pushed = s.head();
     five_changes(&s);
-    let edit = queue::unpushed(&s.repo).unwrap()[2].id.clone();
+    let edit = queue::unpushed(&s.dirs()).unwrap()[2].id.clone();
 
-    queue::discard(&s.repo, &edit).unwrap();
+    queue::discard(&s.dirs(), &edit).unwrap();
     assert!(s.decrypt("Work/github.com").starts_with("old-pw\n"));
     assert!(s.repo.join("Work/newer.gpg").exists());
     assert_eq!(s.queued().len(), 3);
 
-    queue::discard_all(&s.repo).unwrap();
+    queue::discard_all(&s.dirs()).unwrap();
     assert_eq!(s.head(), pushed);
     assert!(s.repo.join("Work/Jira.gpg").exists());
     s.clean();
@@ -683,7 +696,7 @@ fn a_move_with_re_encryption_can_be_undone() {
     let before = s.file("Work/github.com");
     move_entry(&s.write(), "Work/github.com", "Shared/github.com", Some(&doc)).unwrap();
 
-    queue::undo_last(&s.repo).unwrap();
+    queue::undo_last(&s.dirs()).unwrap();
 
     assert_eq!(s.file("Work/github.com"), before);
     assert!(!s.repo.join("Shared/github.com.gpg").exists());
@@ -755,7 +768,7 @@ fn writer(s: &Store) -> Arc<StoreWriter> {
 
 /// `entry` as a key open gives it: with the content id of its file.
 fn opened(s: &Store, entry: &str) -> Arc<OpenedEntry> {
-    OpenedEntry::decrypted(s.decrypt(entry).into_bytes(), content_id(&s.file(entry))).unwrap()
+    OpenedEntry::decrypted(entry, s.decrypt(entry).into_bytes(), content_id(&s.file(entry))).unwrap()
 }
 
 #[test]
@@ -764,7 +777,7 @@ fn an_edit_is_refused_if_the_file_changed_between_opening_and_editing() {
     let entry = opened(&s, "Work/github.com");
     s.desktop("Work/github.com.gpg", &encrypted("theirs\n"));
 
-    let draft = writer(&s).edit_draft(entry, "Work/github.com".into()).unwrap();
+    let draft = writer(&s).edit_draft(entry).unwrap();
     draft.set_password("mine".into());
 
     assert!(matches!(writer(&s).save(draft, None, 0).unwrap_err(), WriteError::ChangedSinceOpened { .. }));
@@ -774,7 +787,7 @@ fn an_edit_is_refused_if_the_file_changed_between_opening_and_editing() {
 #[test]
 fn a_save_returns_the_entry_as_saved_open() {
     let s = store();
-    let draft = writer(&s).edit_draft(opened(&s, "Work/github.com"), "Work/github.com".into()).unwrap();
+    let draft = writer(&s).edit_draft(opened(&s, "Work/github.com")).unwrap();
     draft.set_password("new-pw".into());
 
     let saved = writer(&s).save(draft, None, 0).unwrap();
@@ -784,7 +797,7 @@ fn a_save_returns_the_entry_as_saved_open() {
     assert_eq!(entry.username().as_deref(), Some("you@example.com"));
     assert!(saved.follow_up_failures.is_empty());
     // Editing it again is guarded by the file it was saved as.
-    let again = writer(&s).edit_draft(entry, "Work/github.com".into()).unwrap();
+    let again = writer(&s).edit_draft(entry).unwrap();
     again.set_password("newer-pw".into());
     writer(&s).save(again, None, 0).unwrap();
     assert!(s.decrypt("Work/github.com").starts_with("newer-pw\n"));
@@ -792,7 +805,7 @@ fn a_save_returns_the_entry_as_saved_open() {
 
 #[test]
 fn one_field_row_is_checked_as_the_form_checks_it() {
-    use paw_core::ffi::write::field_problem;
+    use paw_core::write::draft::field_problem;
     assert_eq!(field_problem("a:b".into(), "x".into()).unwrap().message, "A field name can't contain a colon.");
     assert_eq!(
         field_problem("pin".into(), "otpauth://totp/x?secret=A".into()).unwrap().message,
@@ -816,7 +829,7 @@ fn a_new_entry_gets_a_copy_for_the_chosen_length() {
         c.cache.status("Work/fresh", &content_id(&s.file("Work/fresh"))).unwrap(),
         CopyStatus::Available { until_ms: 1_790_000_000_000 + 3_600_000 }
     );
-    assert_eq!(*c.cache.open("Work/fresh", &outcome.content_id, "test").unwrap(), b"pw\n");
+    assert_eq!(*c.cache.open("Work/fresh", outcome.opened.as_ref().unwrap().content_id(), "test").unwrap(), b"pw\n");
 }
 
 #[test]
@@ -827,7 +840,7 @@ fn an_edit_reseals_a_live_copy_without_lengthening_it() {
     c.cache.put("Work/github.com", s.decrypt("Work/github.com").as_bytes(), &content_id(&before), std::time::Duration::from_secs(3600)).unwrap();
     c.clock.advance_ms(600_000);
 
-    let draft = writer(&s).edit_draft(opened(&s, "Work/github.com"), "Work/github.com".into()).unwrap();
+    let draft = writer(&s).edit_draft(opened(&s, "Work/github.com")).unwrap();
     draft.set_password("new-pw".into());
     let outcome = writer(&s).save(draft, Some(c.cache.clone()), 3600).unwrap();
 
@@ -841,7 +854,7 @@ fn an_edit_reseals_a_live_copy_without_lengthening_it() {
 fn an_edit_without_a_live_copy_makes_none() {
     let s = store();
     let c = copies();
-    let draft = writer(&s).edit_draft(opened(&s, "Work/github.com"), "Work/github.com".into()).unwrap();
+    let draft = writer(&s).edit_draft(opened(&s, "Work/github.com")).unwrap();
     draft.set_password("new-pw".into());
     let outcome = writer(&s).save(draft, Some(c.cache.clone()), 3600).unwrap();
     assert_eq!(outcome.face_id_until_ms, None);
@@ -868,13 +881,13 @@ fn a_move_of_an_open_entry_takes_its_copy_along() {
         .unwrap();
 
     let doc = EntryDoc::parse(s.decrypt("Work/github.com").into_bytes()).unwrap();
-    let writer = s.write().with_copies(Some(c.cache.clone()), std::time::Duration::ZERO);
+    let writer = s.write().with_copies(Some(c.cache.clone()));
     let outcome = move_entry(&writer, "Work/github.com", "Shared/github.com", Some(&doc)).unwrap();
 
     assert_eq!(outcome.face_id_until_ms, Some(1_790_000_000_000 + 3_600_000));
     let live: Vec<String> = c.cache.list().unwrap().into_iter().map(|l| l.entry).collect();
     assert_eq!(live, ["Shared/github.com"]);
-    assert!(c.cache.open("Shared/github.com", &outcome.content_id, "test").unwrap().starts_with(b"old-pw\n"));
+    assert!(c.cache.open("Shared/github.com", outcome.opened.as_ref().unwrap().content_id(), "test").unwrap().starts_with(b"old-pw\n"));
 }
 
 #[test]
@@ -885,7 +898,7 @@ fn the_ffi_draft_reports_problems_and_a_name_already_used() {
     draft.set_name("Jira".into());
     assert!(draft.problems(None).is_empty());
     // From the names already read, without the lock.
-    let names = PassStore::open(s.repo.to_str().unwrap().into()).unwrap();
+    let names = PassStore::open(s.state.to_str().unwrap().into()).unwrap();
     assert_eq!(draft.problems(Some(names.clone()))[0].message, "There's already an entry called 'Jira' in Work.");
     draft.set_name("jira-2".into());
     assert!(draft.problems(Some(names)).is_empty());
@@ -897,11 +910,11 @@ fn the_ffi_draft_reports_problems_and_a_name_already_used() {
 
 #[test]
 fn site_pairings_follow_a_rename_a_move_and_an_edit_and_go_with_a_delete() {
-    use paw_core::store::pairings::PairingFile;
+    use paw_core::store::pairings::SitePairings;
     let s = store();
-    let pairings = PairingFile::new(&s.state);
+    let pairings = SitePairings::new(&s.state);
     let paired = || {
-        let mut all = pairings.load().into_iter().map(|p| (p.entry, p.sites)).collect::<Vec<_>>();
+        let mut all = pairings.pairings().into_iter().map(|p| (p.entry, p.sites)).collect::<Vec<_>>();
         all.sort();
         all
     };
@@ -913,13 +926,13 @@ fn site_pairings_follow_a_rename_a_move_and_an_edit_and_go_with_a_delete() {
     assert!(paired().contains(&("Work/jira".to_owned(), jira())), "{:?}", paired());
 
     // An edit that moves it.
-    let draft = writer(&s).edit_draft(opened(&s, "Work/jira"), "Work/jira".into()).unwrap();
+    let draft = writer(&s).edit_draft(opened(&s, "Work/jira")).unwrap();
     draft.set_folder("Tools".into());
     writer(&s).save(draft, None, 0).unwrap();
     assert!(paired().contains(&("Tools/jira".to_owned(), jira())), "{:?}", paired());
 
     // An edit that does not move it leaves the pairings alone.
-    let draft = writer(&s).edit_draft(opened(&s, "Tools/jira"), "Tools/jira".into()).unwrap();
+    let draft = writer(&s).edit_draft(opened(&s, "Tools/jira")).unwrap();
     draft.set_password("new".into());
     writer(&s).save(draft, None, 0).unwrap();
     assert!(paired().contains(&("Tools/jira".to_owned(), jira())), "{:?}", paired());
@@ -930,9 +943,9 @@ fn site_pairings_follow_a_rename_a_move_and_an_edit_and_go_with_a_delete() {
 
 #[test]
 fn one_time_code_marks_follow_saves_renames_and_deletes() {
-    use paw_core::store::codes::CodeFile;
+    use paw_core::store::codes::OneTimeCodeEntries;
     let s = store();
-    let codes = CodeFile::new(&s.state);
+    let codes = OneTimeCodeEntries::new(&s.state);
 
     // Off by default: a save with a code keeps nothing.
     let draft = writer(&s).new_draft("Work".into());
@@ -951,17 +964,17 @@ fn one_time_code_marks_follow_saves_renames_and_deletes() {
     writer(&s).save(draft, None, 0).unwrap();
     assert_eq!(codes.load(), ["Work/Linear"]);
 
-    let draft = writer(&s).edit_draft(opened(&s, "Work/Linear"), "Work/Linear".into()).unwrap();
+    let draft = writer(&s).edit_draft(opened(&s, "Work/Linear")).unwrap();
     draft.set_name("linear".into());
     writer(&s).save(draft, None, 0).unwrap();
     assert_eq!(codes.load(), ["Work/linear"]);
 
-    let draft = writer(&s).edit_draft(opened(&s, "Work/linear"), "Work/linear".into()).unwrap();
+    let draft = writer(&s).edit_draft(opened(&s, "Work/linear")).unwrap();
     draft.remove_one_time_code();
     writer(&s).save(draft, None, 0).unwrap();
     assert!(codes.load().is_empty(), "a code removed in the editor is unmarked");
 
-    let draft = writer(&s).edit_draft(opened(&s, "Work/linear"), "Work/linear".into()).unwrap();
+    let draft = writer(&s).edit_draft(opened(&s, "Work/linear")).unwrap();
     draft.set_one_time_code("JBSWY3DPEHPK3PXP".into());
     writer(&s).save(draft, None, 0).unwrap();
     writer(&s).delete("Work/linear".into(), None).unwrap();

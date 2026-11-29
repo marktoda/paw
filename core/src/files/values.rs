@@ -20,10 +20,6 @@ impl Values {
     pub fn get(&self, name: &str) -> Option<&str> {
         self.text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
     }
-
-    pub fn first_line(&self) -> Option<&str> {
-        self.text.lines().next()
-    }
 }
 
 pub(crate) fn read(path: &Path) -> std::io::Result<Option<Values>> {
@@ -34,10 +30,6 @@ pub(crate) fn text<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> S
     pairs.into_iter().map(|(name, value)| format!("{name}={value}\n")).collect()
 }
 
-pub(crate) fn write<'a>(
-    path: &Path,
-    temp_prefix: &str,
-    pairs: impl IntoIterator<Item = (&'a str, &'a str)>,
-) -> std::io::Result<()> {
-    write_atomic(path, temp_prefix, text(pairs).as_bytes())
+pub(crate) fn write<'a>(path: &Path, pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> std::io::Result<()> {
+    write_atomic(path, text(pairs).as_bytes())
 }

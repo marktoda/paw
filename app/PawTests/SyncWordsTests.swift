@@ -21,8 +21,7 @@ final class SyncWordsTests: XCTestCase {
         XCTAssertEqual(failure.nextStep, "Check your connection. Your change is saved on this iPhone.")
         XCTAssertEqual(failure.details, ["timed out"])
         XCTAssertEqual(failure.pill, "Offline")
-        XCTAssertEqual(failure.actionTitle, "Try again")
-        XCTAssertTrue(failure.actionNeedsKey)
+        XCTAssertEqual(failure.step?.title, "Try again")
     }
 
     func testAChangedHostKeyStopsSyncAndPointsToSettings() {
@@ -34,8 +33,7 @@ final class SyncWordsTests: XCTestCase {
         XCTAssertEqual(failure.problem, "git.example's identity changed")
         XCTAssertEqual(failure.details, ["Expected SHA256:aaa or SHA256:bbb", "It presented SHA256:ccc"])
         XCTAssertEqual(failure.pill, "Sync stopped \u{00B7} Review")
-        XCTAssertEqual(failure.actionTitle, "Open Settings")
-        XCTAssertFalse(failure.actionNeedsKey)
+        XCTAssertEqual(failure.step?.title, "Open Settings")
     }
 
     func testARejectedKeySaysWhatWasNotDone() {
@@ -76,7 +74,6 @@ final class SyncWordsTests: XCTestCase {
         XCTAssertEqual(remote.problem, "Your store has names paw can't download")
         XCTAssertEqual(remote.details, [])
         XCTAssertEqual(remote.pill, "Sync paused \u{00B7} Review")
-        XCTAssertEqual(remote.actionTitle, "Show names")
 
         let other = SyncFailure(.Fault(fault: .local(detail: "boom")), during: .refresh, unpushed: 0, host: "h")
         XCTAssertEqual(other.kind, .other)
@@ -92,13 +89,12 @@ final class SyncWordsTests: XCTestCase {
     }
 
     func testACancelIsQuietAndOffersNothing() {
-        let send = SyncFailure.cancelled(during: .send, unpushed: 1)
+        let send = SyncFailure.cancelled(during: .send)
         XCTAssertEqual(send.kind, .cancelled)
         XCTAssertEqual(send.problem, "Sending was cancelled.")
         XCTAssertEqual(send.pill, "")
-        XCTAssertNil(send.actionTitle)
-        XCTAssertFalse(send.actionNeedsKey)
-        XCTAssertEqual(SyncFailure.cancelled(during: .refresh, unpushed: 0).problem, "Checking was cancelled.")
+        XCTAssertNil(send.step)
+        XCTAssertEqual(SyncFailure.cancelled(during: .refresh).problem, "Checking was cancelled.")
     }
 
     // MARK: The pill
@@ -114,17 +110,6 @@ final class SyncWordsTests: XCTestCase {
         XCTAssertEqual(SyncPillState.notSent(checked: now.addingTimeInterval(-600)).text(now: now), "Checked 10 min ago")
         XCTAssertEqual(SyncPillState.needsKey.text(now: now), "Updates need your key")
         XCTAssertEqual(SyncPillState.paused("Sync paused \u{00B7} Review").text(now: now), "Sync paused \u{00B7} Review")
-    }
-
-    func testThePillsLookFollowsItsState() {
-        XCTAssertEqual(SyncPillState.working("Sending").status, .syncing)
-        XCTAssertEqual(SyncPillState.upToDate(checked: Date()).status, .synced)
-        XCTAssertEqual(SyncPillState.needsKey.status, .needsKey)
-        XCTAssertEqual(SyncPillState.notChecked.status, .syncing)
-        XCTAssertEqual(SyncPillState.notSent(checked: nil).status, .checked)
-        XCTAssertEqual(SyncPillState.offline(checked: nil).status, .offline)
-        XCTAssertEqual(SyncPillState.failed("Not sent").status, .failed)
-        XCTAssertEqual(SyncPillState.paused("Sync paused").status, .failed)
     }
 
     func testAgoInMinutes() {

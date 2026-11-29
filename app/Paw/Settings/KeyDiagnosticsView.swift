@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 /// Settings › Key diagnostics on a set-up store: what the key session read
 /// when the key was plugged in, which asks for no PIN and sends nothing to
@@ -131,13 +130,13 @@ struct KeyDiagnosticsView: View {
             appVersion: Self.bundleString("CFBundleShortVersionString"),
             appBuild: Self.bundleString("CFBundleVersion"),
             systemVersion: "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)",
-            deviceModel: Self.deviceModel,
-            lastSync: syncSummary,
+            deviceModel: Device.model,
+            lastSync: model.storeSession.syncing?.pillState.lastSync,
             lastCheckedMs: model.storeSession.syncing?.lastChecked.map { Int64($0.timeIntervalSince1970 * 1000) })
         let stateDir = model.storeSession.stateDir
         let port = model.storeSession.keyPort
         let github = model.storeSession.gitHub?.core
-        let copies = model.storeSession.copies
+        let copies = model.copies.cache
         assembling = true
         Task {
             // Reads the store, the queue and the keychain: off the main thread.
@@ -150,36 +149,8 @@ struct KeyDiagnosticsView: View {
         }
     }
 
-    /// What the sync pill says now, as one fixed word.
-    private var syncSummary: LastSyncState? {
-        guard let syncing = model.storeSession.syncing else { return nil }
-        switch syncing.pillState {
-        case .working: return .working
-        case .upToDate: return .upToDate
-        case .needsKey: return .needsKey
-        case .notChecked: return .notChecked
-        case .notSent: return .notSent
-        case .offline: return .offline
-        case .failed: return .failed
-        case .paused: return .paused
-        }
-    }
-
     private static func bundleString(_ key: String) -> String {
         Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "not recorded"
-    }
-
-    /// The model identifier, e.g. "iPhone17,1"; the simulator's says which
-    /// device it simulates.
-    private static var deviceModel: String {
-        if let simulated = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] {
-            return simulated
-        }
-        var info = utsname()
-        uname(&info)
-        return withUnsafeBytes(of: &info.machine) { raw in
-            String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
-        }
     }
 
     // MARK: Key log
@@ -242,13 +213,11 @@ struct KeyDiagnosticsView: View {
     /// How long a copied report or log stays on the pasteboard.
     static let copyLifetime: TimeInterval = 10 * 60
 
-    /// Not `Clipboard`: the owner pastes these on a desktop, so they may go
+    /// Not as a secret: the owner pastes these on a desktop, so they may go
     /// to other devices by Universal Clipboard (principles 6 notes the
     /// exception), but they still expire, after 10 minutes, not 45 seconds.
     private static func copyForDesktop(_ text: String) {
-        UIPasteboard.general.setItems(
-            [[UTType.utf8PlainText.identifier: text]],
-            options: [.expirationDate: Date().addingTimeInterval(copyLifetime)])
+        Clipboard.copyNotSecret(text, localOnly: false, expiry: Date().addingTimeInterval(copyLifetime))
     }
 
     private func clearLog() {

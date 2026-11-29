@@ -9,11 +9,12 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 use super::SimulatedKey;
+use crate::locked;
 use crate::key::{KeyPort, SessionSigner, SignFailure};
 use crate::key::SshSigner;
 use crate::ssh::SshPublicKey;
 use crate::task::{
-    DecryptWork, KeyOutcome, KeyPurpose, KeyTask, KeyTaskListener, KeyTaskState, LoginPurpose, TaskFailure, Work,
+    DecryptWork, KeyOutcome, KeyTask, KeyTaskListener, KeyTaskState, LoginPurpose, TaskFailure, Work,
 };
 
 /// How long a test waits for a stage, or a task to end.
@@ -60,8 +61,8 @@ impl SimDriver {
         Arc::new(Self { toucher: Some(key.clone()), ..Self::default() })
     }
 
-    /// Lets the driver type the PIN, including at a PIN stage the task
-    /// started in (which the listener is not told about).
+    /// Lets the driver type the PIN, including at the PIN stage the task
+    /// started at, which it heard before it knew the task.
     pub fn drive(&self, task: &Arc<KeyTask>) {
         let _ = self.task.set(Arc::downgrade(task));
         if let state @ KeyTaskState::Pin { .. } = task.state() {
@@ -79,7 +80,7 @@ impl SimDriver {
     }
 
     pub fn states(&self) -> Vec<KeyTaskState> {
-        self.states.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        locked(&self.states).clone()
     }
 
     pub fn saw(&self, wanted: impl Fn(&KeyTaskState) -> bool) -> bool {
@@ -93,7 +94,7 @@ impl SimDriver {
     /// Waits until a stage `wanted` has been reported. Panics after [`WAIT`].
     pub fn wait_for(&self, wanted: impl Fn(&KeyTaskState) -> bool) {
         let deadline = Instant::now() + WAIT;
-        let mut states = self.states.lock().unwrap_or_else(|p| p.into_inner());
+        let mut states = locked(&self.states);
         while !states.iter().any(&wanted) {
             let left = deadline.checked_duration_since(Instant::now()).expect("the stage never came");
             states = self.changed.wait_timeout(states, left).unwrap_or_else(|p| p.into_inner()).0;
@@ -116,7 +117,7 @@ impl KeyTaskListener for SimDriver {
             }
             _ => {}
         }
-        self.states.lock().unwrap_or_else(|p| p.into_inner()).push(state);
+        locked(&self.states).push(state);
         self.changed.notify_all();
     }
 }
@@ -214,7 +215,7 @@ impl SimLogin {
     /// Waits until the PIN is verified, then hands over the signer (once);
     /// the task's final stage if it ended first.
     pub fn signer(&self) -> Result<SimSigner, Box<KeyTaskState>> {
-        let signer = self.signer.lock().unwrap_or_else(|p| p.into_inner());
+        let signer = locked(&self.signer);
         loop {
             let state = self.task.state();
             if state.is_final() {
@@ -231,7 +232,7 @@ impl SimLogin {
 
     /// The test has finished with the key: the task ends `Done`.
     pub fn finish(&self) {
-        self.done.lock().unwrap_or_else(|p| p.into_inner()).take();
+        locked(&self.done).take();
     }
 }
 
@@ -254,5 +255,5 @@ pub fn decipher(
         let _ = text_tx.send(open(&ciphertext)?);
         Ok(KeyOutcome::KeyChecked)
     });
-    (port.decrypt_then(KeyPurpose::Reencrypt { count: 1 }, listener, work), text_rx)
+    (port.decrypt_then(listener, work), text_rx)
 }

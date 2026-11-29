@@ -7,7 +7,7 @@
 //! entry starts from an empty document and is laid out as design 2.8 says:
 //! password, `login:`, `url:`, other fields, notes.
 //!
-//! Nothing is checked as it is typed; [`EntryDraft::problems`] lists what
+//! Nothing is checked as it is typed; [`Draft::problems`] lists what
 //! would stop a save, each with a sentence a person can act on.
 //!
 //! Words for people are the app's, with one exception: these sentences
@@ -15,12 +15,16 @@
 //! include) are made here, beside the rules they explain, and shown as they
 //! are.
 
+use std::sync::{Arc, Mutex, MutexGuard};
+
 use zeroize::Zeroizing;
 
-use crate::entry::{EntryDoc, FieldRefusal, has_line_break, key_refusal, note_lines, value_refusal};
+use crate::entry::{EntryDoc, has_line_break, key_refusal, note_lines, value_refusal};
 use crate::generate::{PasswordPolicy, PolicyError, generate};
-use crate::path::{NameRefusal, case_folded, folder_and_parents, folder_refusal, join, name_refusal, split};
+use crate::path::{NameRefusal, folder_and_parents, folder_refusal, join, name_refusal, same_file, split};
+use crate::store::PassStore;
 use crate::store::tree::StoreTree;
+use super::WriteError;
 
 /// Which part of the form a problem is about.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -60,19 +64,19 @@ enum OtpEdit {
     Remove,
 }
 
-struct Original {
-    path: String,
-    doc: EntryDoc,
+/// The entry being edited, as it was opened.
+pub(crate) struct Original {
+    pub(crate) path: String,
+    pub(crate) doc: EntryDoc,
     /// The content id of the file it was opened from: saving is refused if
     /// the file has changed since.
-    content_id: Vec<u8>,
+    pub(crate) content_id: Vec<u8>,
 }
 
-pub struct EntryDraft {
+pub struct Draft {
     original: Option<Original>,
     name: String,
     folder: String,
-    raw: Option<Zeroizing<String>>,
     password: Option<Zeroizing<String>>,
     generated: bool,
     username: Option<Zeroizing<String>>,
@@ -82,12 +86,12 @@ pub struct EntryDraft {
     otp: Option<OtpEdit>,
 }
 
-impl std::fmt::Debug for EntryDraft {
+impl std::fmt::Debug for Draft {
     /// Names only; never a value.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "EntryDraft {{ path: {:?}, editing: {:?}, contents withheld }}",
+            "Draft {{ path: {:?}, editing: {:?}, contents withheld }}",
             self.path(),
             self.original.as_ref().map(|o| &o.path)
         )
@@ -134,18 +138,16 @@ pub(crate) fn folder_problems(folder: &str) -> Vec<DraftProblem> {
 /// system would see it. Returns the problem to show.
 fn collision(tree: &StoreTree, path: &str, except: Option<&str>) -> Option<DraftProblem> {
     let (folder, name) = split(path);
-    let wanted = case_folded(path);
-    let except = except.map(case_folded);
-    if except.as_deref() == Some(wanted.as_str()) {
+    if except.is_some_and(|except| same_file(except, path)) {
         return None;
     }
-    if let Some(existing) = tree.entries().iter().find(|e| case_folded(&e.path) == wanted) {
+    if let Some(existing) = tree.entries().iter().find(|e| same_file(&e.path, path)) {
         return Some(problem(
             DraftField::Name,
             format!("There's already an entry called '{}' {}.", existing.name, place(folder)),
         ));
     }
-    if tree_has_folder(tree, &wanted) {
+    if tree_has_folder(tree, path) {
         return Some(problem(DraftField::Name, format!("There's already a folder called '{name}' {}.", place(folder))));
     }
     // A folder on the way spelled differently from one that exists would
@@ -156,7 +158,7 @@ fn collision(tree: &StoreTree, path: &str, except: Option<&str>) -> Option<Draft
         at = join(&at, component);
         let listing = tree.folder(&parent);
         let other = listing.and_then(|l| {
-            l.folders.iter().find(|f| case_folded(&f.name) == case_folded(component) && f.name != component)
+            l.folders.iter().find(|f| same_file(&f.name, component) && f.name != component)
         });
         if let Some(other) = other {
             return Some(problem(
@@ -168,9 +170,9 @@ fn collision(tree: &StoreTree, path: &str, except: Option<&str>) -> Option<Draft
     None
 }
 
-fn tree_has_folder(tree: &StoreTree, folded: &str) -> bool {
+fn tree_has_folder(tree: &StoreTree, path: &str) -> bool {
     tree.entries().iter().any(|entry| {
-        folder_and_parents(&entry.folder).take_while(|folder| !folder.is_empty()).any(|folder| case_folded(folder) == folded)
+        folder_and_parents(&entry.folder).take_while(|folder| !folder.is_empty()).any(|folder| same_file(folder, path))
     })
 }
 
@@ -179,32 +181,22 @@ fn single_line(field: DraftField, what: &str, value: &str) -> Option<DraftProble
 }
 
 fn value_problem(field: DraftField, what: &str, value: &str) -> Option<DraftProblem> {
-    let message = match value_refusal(value)? {
-        FieldRefusal::ValueReadsAsOther => format!("{what} can't start with // or be a one-time-code address."),
-        _ => format!("{what} can't contain a line break."),
-    };
-    Some(problem(field, message))
+    value_refusal(value).map(|refusal| problem(field, refusal.sentence(what)))
 }
 
 /// The problem with setting the field `key` to `value` (or removing it,
 /// with `None`), as the form words it.
-pub(crate) fn field_problem(key: &str, value: Option<&str>) -> Option<DraftProblem> {
-    let field = || DraftField::Field { key: key.to_owned() };
-    match key_refusal(key) {
-        Some(FieldRefusal::KeyBlank) => Some(problem(field(), "Give the field a name.")),
-        Some(FieldRefusal::KeyLineBreak) => Some(problem(field(), "A field name can't contain a line break.")),
-        Some(_) => Some(problem(field(), "A field name can't contain a colon.")),
-        None => value.and_then(|v| value_problem(field(), &format!("The value of {}", key.trim()), v)),
-    }
+fn field_edit_problem(key: &str, value: Option<&str>) -> Option<DraftProblem> {
+    let refusal = key_refusal(key).or_else(|| value.and_then(value_refusal))?;
+    Some(problem(DraftField::Field { key: key.to_owned() }, refusal.sentence(&format!("The value of {}", key.trim()))))
 }
 
-impl EntryDraft {
+impl Draft {
     pub fn new(folder: &str) -> Self {
         Self {
             original: None,
             name: String::new(),
             folder: folder.to_owned(),
-            raw: None,
             password: None,
             generated: false,
             username: None,
@@ -226,16 +218,8 @@ impl EntryDraft {
     }
 
     /// The entry being edited, as it was opened; `None` for a new one.
-    pub fn original_path(&self) -> Option<&str> {
-        self.original.as_ref().map(|o| o.path.as_str())
-    }
-
-    pub(crate) fn original_doc(&self) -> Option<&EntryDoc> {
-        self.original.as_ref().map(|o| &o.doc)
-    }
-
-    pub(crate) fn original_content_id(&self) -> Option<&[u8]> {
-        self.original.as_ref().map(|o| o.content_id.as_slice())
+    pub(crate) fn original(&self) -> Option<&Original> {
+        self.original.as_ref()
     }
 
     /// Whether the password was made by the generator and not changed
@@ -317,18 +301,6 @@ impl EntryDraft {
         crate::otp::setup_line(setup, &self.name).map_err(|why| problem(DraftField::OneTimeCode, why.reason()))
     }
 
-    /// Replaces the whole text (the "Text" toggle). Changes made with the
-    /// other setters before this are dropped; later ones apply on top.
-    pub fn set_text(&mut self, text: &str) {
-        self.raw = Some(Zeroizing::new(text.to_owned()));
-        self.password = None;
-        self.username = None;
-        self.url = None;
-        self.fields.clear();
-        self.notes = None;
-        self.otp = None;
-    }
-
     /// Problems with the form's values, without looking at the store.
     pub fn value_problems(&self) -> Vec<DraftProblem> {
         let mut problems = Vec::new();
@@ -343,8 +315,8 @@ impl EntryDraft {
         }
         for edit in &self.fields {
             let found = match edit {
-                FieldEdit::Set { key, value } => field_problem(key, Some(value)),
-                FieldEdit::Remove { key } => field_problem(key, None),
+                FieldEdit::Set { key, value } => field_edit_problem(key, Some(value)),
+                FieldEdit::Remove { key } => field_edit_problem(key, None),
             };
             problems.extend(found);
         }
@@ -368,7 +340,7 @@ impl EntryDraft {
         problems.extend(folder_problems(&self.folder));
         if problems.is_empty()
             && let Some(tree) = tree
-            && let Some(taken) = collision(tree, &self.path(), self.original_path())
+            && let Some(taken) = collision(tree, &self.path(), self.original.as_ref().map(|o| o.path.as_str()))
         {
             problems.push(taken);
         }
@@ -383,14 +355,9 @@ impl EntryDraft {
         if !problems.is_empty() {
             return Err(problems);
         }
-        let mut doc = match (&self.raw, &self.original) {
-            (Some(raw), _) => {
-                let mut bytes = Zeroizing::new(raw.as_bytes().to_vec());
-                EntryDoc::parse(std::mem::take(&mut *bytes))
-                    .map_err(|_| vec![problem(DraftField::Notes, "The text isn't valid.")])?
-            }
-            (None, Some(original)) => original.doc.duplicate(),
-            (None, None) => EntryDoc::empty(),
+        let mut doc = match &self.original {
+            Some(original) => original.doc.duplicate(),
+            None => EntryDoc::empty(),
         };
         let fail = |field: DraftField| move |e: crate::PawError| vec![problem(field.clone(), e.to_string())];
         if let Some(password) = &self.password
@@ -436,4 +403,90 @@ impl EntryDraft {
         Ok(doc)
     }
 
+}
+
+/// The add or edit form as Swift holds it: a [`Draft`] behind a lock. Make
+/// one with [`super::StoreWriter::new_draft`] or
+/// [`super::StoreWriter::edit_draft`].
+#[derive(uniffi::Object)]
+pub struct EntryDraft {
+    inner: Mutex<Draft>,
+}
+
+impl EntryDraft {
+    pub(crate) fn draft(&self) -> MutexGuard<'_, Draft> {
+        // Each setter replaces one value whole.
+        crate::locked(&self.inner)
+    }
+
+    pub(crate) fn wrap(draft: Draft) -> Arc<Self> {
+        Arc::new(Self { inner: Mutex::new(draft) })
+    }
+}
+
+#[uniffi::export]
+impl EntryDraft {
+    pub fn set_name(&self, name: String) {
+        self.draft().set_name(&name);
+    }
+
+    pub fn set_folder(&self, folder: String) {
+        self.draft().set_folder(&folder);
+    }
+
+    pub fn set_password(&self, password: String) {
+        self.draft().set_password(&password);
+    }
+
+    /// The Generate button: puts a new password in the form and returns it
+    /// to show.
+    pub fn generate_password(&self, policy: PasswordPolicy) -> Result<String, WriteError> {
+        Ok(self.draft().generate_password(&policy)?.as_str().to_owned())
+    }
+
+    pub fn set_username(&self, username: String) {
+        self.draft().set_username(&username);
+    }
+
+    pub fn set_url(&self, url: String) {
+        self.draft().set_url(&url);
+    }
+
+    pub fn set_field(&self, key: String, value: String) {
+        self.draft().set_field(&key, &value);
+    }
+
+    pub fn remove_field(&self, key: String) {
+        self.draft().remove_field(&key);
+    }
+
+    pub fn set_notes(&self, notes: String) {
+        self.draft().set_notes(&notes);
+    }
+
+    /// A base32 setup key or an `otpauth://` address for the one-time code,
+    /// replacing any the entry has. Blank undoes an earlier set or remove.
+    pub fn set_one_time_code(&self, setup: String) {
+        self.draft().set_one_time_code(&setup);
+    }
+
+    pub fn remove_one_time_code(&self) {
+        self.draft().remove_one_time_code();
+    }
+
+    /// What would stop the draft from saving: the values typed and, with
+    /// `store`, a name already used among the names it read when it was
+    /// opened. No lock and no disk, so the form can ask on every keystroke;
+    /// `store` can be out of date, and saving checks again with the store
+    /// locked.
+    pub fn problems(&self, store: Option<Arc<PassStore>>) -> Vec<DraftProblem> {
+        self.draft().problems(store.as_ref().map(|store| store.tree()))
+    }
+}
+
+/// What would stop the form from setting the field `key` to `value`, if
+/// anything. For one row of the form, before it goes into the draft.
+#[uniffi::export]
+pub fn field_problem(key: String, value: String) -> Option<DraftProblem> {
+    field_edit_problem(&key, Some(&value))
 }

@@ -1,5 +1,5 @@
 name: Generate the Xcode project
-description: Installs XcodeGen, packs app/build/core into the xcframework and generates app/Paw.xcodeproj (scripts/make-xcframework.sh).
+description: Installs XcodeGen, packs app/build/core into the xcframework (scripts/make-xcframework.sh) and generates app/Paw.xcodeproj.
 runs:
   using: composite
   steps:
@@ -7,6 +7,9 @@ runs:
       env:
         HOMEBREW_NO_AUTO_UPDATE: "1"
         HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      # Homebrew's download fails on a runner now and then: once more after
+      # a pause rather than fail the build.
       run: |
         brew install xcodegen || { sleep 30; brew install xcodegen; }
         scripts/make-xcframework.sh
+        cd app && xcodegen generate

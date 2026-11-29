@@ -25,14 +25,9 @@ pub struct GitHubRepository {
     pub owner: String,
     pub name: String,
     pub private: bool,
-    pub default_branch: String,
     /// What setup is given when this is picked, e.g.
     /// `git@github.com:you/password-store.git`.
     pub ssh_address: String,
-    /// When something was last pushed, as GitHub writes it
-    /// (`2026-11-20T09:12:00Z`), if ever.
-    pub pushed_at: Option<String>,
-    pub installation_id: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -76,7 +71,6 @@ struct Repository {
     owner: Owner,
     #[serde(default)]
     private: bool,
-    default_branch: Option<String>,
     pushed_at: Option<String>,
 }
 
@@ -88,8 +82,7 @@ pub(crate) fn api_status(status: u16) -> Result<(), GitHubError> {
     match status {
         200 => Ok(()),
         401 => Err(RemoteFailure::Unauthorised.into()),
-        500.. => Err(GitHubError::network(format!("GitHub answered {status}"))),
-        other => Err(GitHubError::refused(format!("GitHub answered {other}"))),
+        other => Err(GitHubError::answered(other)),
     }
 }
 
@@ -101,11 +94,6 @@ fn page<T: for<'de> Deserialize<'de>>(http: &Http, token: &Secret, path: &str) -
 
 fn plausible_date(text: Option<String>) -> Option<String> {
     text.filter(|t| t.len() <= 40 && t.chars().all(|c| c.is_ascii_alphanumeric() || "-:+.".contains(c)))
-}
-
-fn plausible_branch(text: Option<String>) -> String {
-    text.filter(|t| !t.is_empty() && t.len() <= 255 && !t.chars().any(char::is_control))
-        .unwrap_or_else(|| "main".into())
 }
 
 /// Lists every repository granted, with `token`. Repositories whose names
@@ -121,7 +109,7 @@ pub(crate) fn list(http: &Http, token: &Secret) -> Result<RepositoryList, GitHub
             found
                 .installations
                 .into_iter()
-                .filter(|i| i.app_slug.as_deref().is_none_or(|slug| slug == endpoints.app_slug())),
+                .filter(|i| i.app_slug.as_deref().is_none_or(|slug| slug == super::APP_SLUG)),
         );
         let total = found.total_count.unwrap_or(0) as usize;
         if count < PER_PAGE as usize || installations.len() >= total {
@@ -129,7 +117,7 @@ pub(crate) fn list(http: &Http, token: &Secret) -> Result<RepositoryList, GitHub
         }
     }
 
-    let mut repositories: Vec<GitHubRepository> = Vec::new();
+    let mut repositories: Vec<(Option<String>, GitHubRepository)> = Vec::new();
     for installation in &installations {
         let mut seen = 0usize;
         for number in 1..=MAX_REPOSITORY_PAGES {
@@ -138,27 +126,28 @@ pub(crate) fn list(http: &Http, token: &Secret) -> Result<RepositoryList, GitHub
             let count = found.repositories.len();
             seen += count;
             for repository in found.repositories {
-                if repositories.iter().any(|r| r.id == repository.id) {
+                if repositories.iter().any(|(_, r)| r.id == repository.id) {
                     continue;
                 }
                 let owner = repository.owner.login;
                 let full_name = format!("{owner}/{}", repository.name);
-                // GitHub's own rules for the names; anything else is not
-                // offered, since it would not be accepted as an address.
                 let Some(ssh_address) = endpoints.ssh_address(&full_name) else {
                     continue;
                 };
-                repositories.push(GitHubRepository {
-                    id: repository.id,
-                    full_name,
-                    owner,
-                    name: repository.name,
-                    private: repository.private,
-                    default_branch: plausible_branch(repository.default_branch),
-                    ssh_address,
-                    pushed_at: plausible_date(repository.pushed_at),
-                    installation_id: installation.id,
-                });
+                // When something was last pushed, as GitHub writes it
+                // (`2026-11-20T09:12:00Z`): the list is in that order.
+                let pushed_at = plausible_date(repository.pushed_at);
+                repositories.push((
+                    pushed_at,
+                    GitHubRepository {
+                        id: repository.id,
+                        full_name,
+                        owner,
+                        name: repository.name,
+                        private: repository.private,
+                        ssh_address,
+                    },
+                ));
             }
             let total = found.total_count.unwrap_or(0) as usize;
             if count < PER_PAGE as usize || seen >= total {
@@ -170,6 +159,7 @@ pub(crate) fn list(http: &Http, token: &Secret) -> Result<RepositoryList, GitHub
         return Ok(RepositoryList::NotInstalled { install_url });
     }
 
-    repositories.sort_by(|a, b| b.pushed_at.cmp(&a.pushed_at).then_with(|| a.full_name.cmp(&b.full_name)));
+    repositories.sort_by(|(a_pushed, a), (b_pushed, b)| b_pushed.cmp(a_pushed).then_with(|| a.full_name.cmp(&b.full_name)));
+    let repositories = repositories.into_iter().map(|(_, repository)| repository).collect();
     Ok(RepositoryList::Repositories { repositories, install_url })
 }

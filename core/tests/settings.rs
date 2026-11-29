@@ -15,15 +15,15 @@ use std::time::Duration;
 
 use paw_core::copies::{CopyCache, CopyStatus};
 use paw_core::github::GitHubAccount;
-use paw_core::ffi::sync::StoreSync;
-use paw_core::ffi::write::StoreWriter;
+use paw_core::task::StoreSync;
+use paw_core::write::StoreWriter;
 use paw_core::github::{TokenVault, VaultError};
 use paw_core::key::KeyPort;
 use paw_core::report::{DiagnosticsFacts, LastSyncState, diagnostics_text};
 use paw_core::sim::SimulatedKey;
 use paw_core::sim::copies::{SimClock, SimKeystore};
 use paw_core::sim::fixture::{encrypt, other_key};
-use paw_core::store::pairings::{PairingFile, SitePairings};
+use paw_core::store::pairings::SitePairings;
 use paw_core::write::{Keyring, LineStatus};
 use key_common::PIN;
 use support::git;
@@ -79,10 +79,16 @@ fn store_with(files: &[(&str, &[u8])]) -> Store {
     let state = root.path().join("state");
     let repo = state.join(paw_core::files::layout::REPO);
     git(root.path(), &["clone", "--quiet", bare.to_str().unwrap(), repo.to_str().unwrap()]);
-    let mut keyring = Keyring::open(&state).unwrap();
-    keyring.pin_card_key(&keyring.lock().exclusive().unwrap(), &card().decryption_key().unwrap()).unwrap();
-    keyring.accept_all_recipients_at_setup(&keyring.lock().exclusive().unwrap(), &repo).unwrap();
-    std::fs::write(state.join(paw_core::files::layout::SETUP), format!("{}\n", paw_core::files::layout::SETUP_DONE)).unwrap();
+    let store = paw_core::lock::StoreDirs::new(&state);
+    let mut keyring = Keyring::open(&store).unwrap();
+    keyring.pin_card_key(&store.exclusive().unwrap(), &card().decryption_key().unwrap()).unwrap();
+    keyring.accept_all_recipients_at_setup(&store.exclusive().unwrap()).unwrap();
+    let setup = format!(
+        "step=done\nident=0006:1\nssh_public_key={}\ndecryption_fingerprint={}\naddress=git@example.com:store.git\nopened=x\n",
+        card().ssh_public_key(),
+        card().fingerprint_hex()
+    );
+    std::fs::write(state.join(paw_core::files::layout::SETUP), setup).unwrap();
     Store { _root: root, state }
 }
 
@@ -274,7 +280,7 @@ fn turning_copies_on_wipes_a_copy_sealed_while_they_were_off() {
 #[test]
 fn forgetting_one_site_keeps_the_others() {
     let dir = tempfile::tempdir().unwrap();
-    let file = PairingFile::new(dir.path());
+    let file = SitePairings::new(dir.path());
     file.record("finance/northwind", "northwind.com", None).unwrap();
     file.record("finance/northwind", "northwind.co.uk", None).unwrap();
     file.record("contoso/alice", "contoso.com", None).unwrap();
@@ -304,8 +310,7 @@ fn bundled_server_keys_are_typed_and_cannot_be_forgotten() {
     let keys = sync.server_keys().unwrap();
     assert_eq!(keys.host, "github.com");
     assert!(keys.bundled);
-    let shown: Vec<(String, String)> = keys.keys.iter().map(|k| (k.key_type.clone(), k.fingerprint.clone())).collect();
-    assert_eq!(shown, paw_core::sync::hosts::bundled("github.com", 22).unwrap().described());
+    assert_eq!(keys.keys, paw_core::sync::hosts::bundled("github.com", 22).unwrap().described());
     let error = sync.forget_host_key().unwrap_err();
     assert!(
         matches!(
@@ -419,7 +424,7 @@ fn diagnostics_say_what_they_should_and_name_nothing() {
     never.push(fingerprint[32..].to_owned());
     never.push(info.ident.clone());
     never.extend(info.ident.split(':').filter(|part| part.len() >= 6).map(str::to_owned));
-    if let Some(ssh) = &info.authentication_fingerprint {
+    if let Some(ssh) = info.authentication_fingerprint.as_ref().map(|f| f.to_string()) {
         never.push(ssh.clone());
         never.push(ssh[ssh.len() - 8..].to_owned());
     }

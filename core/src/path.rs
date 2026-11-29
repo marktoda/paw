@@ -7,7 +7,7 @@
 //!
 //! Names come from the user or from the repository, and the repository is
 //! not trusted: it was cloned from a host that may be hostile. Reading
-//! ([`crate::store`]) and writing ([`crate::sync`]) share [`unsafe_path`],
+//! ([`crate::store`]) and writing ([`crate::write`]) share [`unsafe_path`],
 //! so a name refused by one is refused by the other.
 
 use unicode_normalization::UnicodeNormalization;
@@ -16,7 +16,7 @@ use crate::PawError;
 
 /// The file that lists a folder's recipients.
 pub(crate) const GPG_ID: &str = ".gpg-id";
-const ENTRY_EXTENSION: &str = ".gpg";
+pub(crate) const ENTRY_EXTENSION: &str = ".gpg";
 
 /// `(folder, name)` of a path; the folder is empty at the top.
 pub(crate) fn split(path: &str) -> (&str, &str) {
@@ -49,10 +49,6 @@ pub(crate) fn listed_entry(file: &str) -> Option<&str> {
         return None;
     }
     entry_of_file(file)
-}
-
-pub(crate) fn is_entry_file(file: &str) -> bool {
-    file.ends_with(ENTRY_EXTENSION)
 }
 
 pub(crate) fn gpg_id_in(folder: &str) -> String {
@@ -126,7 +122,6 @@ pub(crate) fn unsafe_part(path: &str) -> Option<UnsafePart> {
     None
 }
 
-/// [`unsafe_part`] in words.
 pub(crate) fn unsafe_path(path: &str) -> Option<&'static str> {
     unsafe_part(path).map(UnsafePart::words)
 }
@@ -157,63 +152,46 @@ pub(crate) enum NameRefusal {
     Unsafe(&'static str),
 }
 
-/// Why an entry name (no `/`) is refused for saving, checked in this order.
-pub(crate) fn name_refusal(name: &str) -> Option<NameRefusal> {
-    if name.trim().is_empty() {
-        return Some(NameRefusal::Blank);
+/// The longest file name the phone's file system takes, in bytes.
+const MAX_FILE_NAME_BYTES: usize = 255;
+
+/// Why one part of a path is refused for saving, checked in this order.
+/// `file_name` is the part as a file name: `name.gpg` for an entry.
+fn part_refusal(part: &str, file_name: &str) -> Option<NameRefusal> {
+    if part.trim().is_empty() {
+        Some(NameRefusal::Blank)
+    } else if is_hidden(part) {
+        Some(NameRefusal::LeadingDot)
+    } else if part.trim() != part {
+        Some(NameRefusal::OuterSpace)
+    } else if part.chars().any(char::is_control) {
+        Some(NameRefusal::Control)
+    } else if part.contains('\\') {
+        Some(NameRefusal::Backslash)
+    } else if file_name.len() > MAX_FILE_NAME_BYTES {
+        Some(NameRefusal::TooLong)
+    } else {
+        None
     }
-    if name.contains('/') {
-        return Some(NameRefusal::Slash);
-    }
-    if is_hidden(name) {
-        return Some(NameRefusal::LeadingDot);
-    }
-    if name.trim() != name {
-        return Some(NameRefusal::OuterSpace);
-    }
-    if name.chars().any(char::is_control) {
-        return Some(NameRefusal::Control);
-    }
-    if name.contains('\\') {
-        return Some(NameRefusal::Backslash);
-    }
-    if entry_file(name).len() > 255 {
-        return Some(NameRefusal::TooLong);
-    }
-    unsafe_path(name).map(NameRefusal::Unsafe)
 }
 
-/// Why a folder path (empty for the top) is refused for saving. Control
-/// characters and backslashes are one refusal here.
+/// Why an entry name (no `/`) is refused for saving, checked in this order.
+pub(crate) fn name_refusal(name: &str) -> Option<NameRefusal> {
+    if !name.trim().is_empty() && name.contains('/') {
+        return Some(NameRefusal::Slash);
+    }
+    part_refusal(name, &entry_file(name)).or_else(|| unsafe_path(name).map(NameRefusal::Unsafe))
+}
+
+/// Why a folder path (empty for the top) is refused for saving.
 pub(crate) fn folder_refusal(folder: &str) -> Option<NameRefusal> {
     if folder.is_empty() {
         return None;
     }
-    for component in folder.split('/') {
-        if component.trim().is_empty() {
-            return Some(NameRefusal::Blank);
-        }
-        if is_hidden(component) {
-            return Some(NameRefusal::LeadingDot);
-        }
-        if component.trim() != component {
-            return Some(NameRefusal::OuterSpace);
-        }
-        if component.chars().any(char::is_control) || component.contains('\\') {
-            return Some(NameRefusal::Control);
-        }
-        if component.len() > 255 {
-            return Some(NameRefusal::TooLong);
-        }
-    }
-    unsafe_path(folder).map(NameRefusal::Unsafe)
-}
-
-/// How a file system that ignores letter case and Unicode normalisation
-/// (APFS on iPhone, by default) sees a name. Two names that are the same
-/// here are one file on the phone.
-pub(crate) fn case_folded(name: &str) -> String {
-    name.nfc().collect::<String>().to_lowercase()
+    folder
+        .split('/')
+        .find_map(|component| part_refusal(component, component))
+        .or_else(|| unsafe_path(folder).map(NameRefusal::Unsafe))
 }
 
 /// Code points HFS+ ignores in names, so `.g\u{200C}it` is `.git` there.
@@ -227,6 +205,37 @@ const HFS_IGNORED: [std::ops::RangeInclusive<char>; 4] = [
 
 pub(crate) fn is_hfs_ignored(c: char) -> bool {
     HFS_IGNORED.iter().any(|range| range.contains(&c))
+}
+
+pub(crate) const SCHEMES: usize = 3;
+
+/// The names a case- and normalisation-insensitive file system (APFS,
+/// HFS+, a Linux casefold directory) might file `component` under: without
+/// the code points HFS+ ignores, decomposed (NFD) before and after, and
+/// then (0) fully case-folded (Unicode CaseFolding.txt C+F: `ß` is `ss`,
+/// `ﬁ` is `fi`, `ς` is `σ`, the Kelvin sign is `k`), (1) lower-cased and
+/// (2) upper-cased. The exact tables APFS uses on a given iOS cannot be
+/// checked from here, so two names equal under any one of these are
+/// treated as one name.
+pub(crate) fn folded(component: &str) -> [String; SCHEMES] {
+    // Most names are ASCII: there all three come down to plain ASCII case.
+    if component.is_ascii() {
+        let lower = component.to_ascii_lowercase();
+        return [lower.clone(), lower, component.to_ascii_uppercase()];
+    }
+    let visible: String = component.chars().filter(|c| !is_hfs_ignored(*c)).nfd().collect();
+    let full = unicase::UniCase::unicode(visible.as_str()).to_folded_case();
+    [
+        full.nfd().collect(),
+        visible.chars().flat_map(char::to_lowercase).nfd().collect(),
+        visible.chars().flat_map(char::to_uppercase).nfd().collect(),
+    ]
+}
+
+/// Whether two names or paths are one file on the phone.
+pub(crate) fn same_file(a: &str, b: &str) -> bool {
+    let (a, b) = (folded(a), folded(b));
+    (0..SCHEMES).any(|scheme| a[scheme] == b[scheme])
 }
 
 /// The name some file system would actually use for `component`: without

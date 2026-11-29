@@ -37,6 +37,21 @@ struct SyncFailure: Equatable {
     /// Raw text from the host or the library, under "Details".
     var details: [String] = []
     let pill: String
+
+    /// The step the inline row offers after it.
+    enum Step: Equatable {
+        case tryAgain
+        case openSettings
+    }
+
+    /// `nil` after a cancel, which offers nothing.
+    var step: Step? {
+        switch kind {
+        case .hostKeyChanged: .openSettings
+        case .cancelled: nil
+        default: .tryAgain
+        }
+    }
 }
 
 enum SyncRoute: Hashable {
@@ -89,6 +104,20 @@ enum SyncPillState: Equatable {
         case .notSent: .checked
         case .offline: .offline
         case .failed, .paused: .failed
+        }
+    }
+
+    /// As one fixed word, for Copy diagnostics.
+    var lastSync: LastSyncState {
+        switch self {
+        case .working: .working
+        case .upToDate: .upToDate
+        case .needsKey: .needsKey
+        case .notChecked: .notChecked
+        case .notSent: .notSent
+        case .offline: .offline
+        case .failed: .failed
+        case .paused: .paused
         }
     }
 }

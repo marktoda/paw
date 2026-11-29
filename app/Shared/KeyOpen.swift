@@ -25,7 +25,7 @@ struct KeyOpen {
     /// done; `failed` may take a key error the side shows itself, else the
     /// sheet says it. An open the sheet let go of (Cancel, Lock now) can
     /// still finish, in the last milliseconds after the card answered
-    /// (`core/src/key/task.rs`): its entry is closed here, and
+    /// (`core/src/task/run.rs`): its entry is closed here, and
     /// `lateCopyKept` removes the copy it kept.
     @MainActor
     func job(
@@ -58,7 +58,7 @@ struct KeyOpen {
             letGo: { end in
                 guard case .done(.opened(let open, let until, _)) = end else { return }
                 open.close()
-                if until != nil, copies != nil {
+                if until != nil {
                     lateCopyKept()
                 }
             })

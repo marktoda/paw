@@ -5,7 +5,12 @@ struct EditProblem: Equatable {
     let problem: String
     let nextStep: String
     /// "Review who can open this folder" applies.
-    var reviewFolder: String? = nil
+    var offersReview = false
+
+    /// A password the options asked for couldn't be made, for `why`.
+    static func notGenerated(_ why: String) -> EditProblem {
+        EditProblem(problem: "That password can't be generated", nextStep: why)
+    }
 }
 
 /// A refused write in one sentence: `editProblem`'s first line.
@@ -16,29 +21,85 @@ extension WriteError: WordedError {
     }
 }
 
+/// A folder in a sentence about who can open it: "work", or "your store"
+/// for the top, whose list of keys is the whole store's.
+func recipientsPlace(_ folder: String) -> String {
+    folder.isEmpty ? "your store" : folder
+}
+
+/// A folder in a sentence about saving in it: "work", or "the top of
+/// your store".
+func savingPlace(_ folder: String) -> String {
+    folder.isEmpty ? "the top of your store" : folder
+}
+
 /// "Who can open work changed": a folder's list of keys is not the one
 /// accepted on this iPhone.
 func whoCanOpenChanged(_ folder: String) -> String {
-    "Who can open \(folder.isEmpty ? "your store" : folder) changed"
+    "Who can open \(recipientsPlace(folder)) changed"
+}
+
+/// The step after `whoCanOpenChanged`: "here" on a form saving in the
+/// folder, "there" elsewhere.
+func reviewBeforeSaving(here: Bool) -> String {
+    "Review the new list before saving \(here ? "here" : "there")."
+}
+
+/// A key on a folder's list that paw can't encrypt for.
+enum MissingKeyWords {
+    static let thisKey = "paw doesn't have this key"
+    /// A folder paw can't save in, as a choice on the form.
+    static let folder = "Needs a key paw doesn't have"
+}
+
+extension RecipientLine {
+    /// "your key", or "key 9A1C 03F2" by the last 8 hex digits.
+    var spokenName: String {
+        switch status {
+        case .ready: return "your key"
+        default: return "key \(RecipientLineWords.ending(line))"
+        }
+    }
+
+    /// How this line is satisfied, in words.
+    var statusWords: String {
+        switch status {
+        case .ready: return "Your key"
+        case .missing: return MissingKeyWords.thisKey
+        }
+    }
+}
+
+extension FolderProblem {
+    /// Why paw can't save in `folder`, with the step that fixes it.
+    func words(folder: String) -> EditProblem {
+        switch self {
+        case .missingKeys(let missing):
+            let count = missing == 1 ? "a key" : "\(missing) keys"
+            return EditProblem(
+                problem: "Can't save in \(savingPlace(folder))",
+                nextStep: "It's also encrypted for \(count) paw doesn't have. Pick another folder.")
+        case .changed:
+            return EditProblem(
+                problem: whoCanOpenChanged(folder),
+                nextStep: reviewBeforeSaving(here: true), offersReview: true)
+        case .notConfirmed:
+            return EditProblem(
+                problem: "paw hasn't confirmed who can open this store",
+                nextStep: "Finish setting up the store, then save.")
+        }
+    }
 }
 
 /// How a refused save, delete or rename reads, with the step that fixes it.
 func editProblem(_ error: WriteError, folder: String) -> EditProblem {
-    let place = folder.isEmpty ? "the top of your store" : folder
     switch error {
     case .MissingRecipients(_, let missing):
-        let count = missing.count == 1 ? "a key" : "\(missing.count) keys"
-        return EditProblem(
-            problem: "Can't save in \(place)",
-            nextStep: "It's also encrypted for \(count) paw doesn't have. Pick another folder.")
+        return FolderProblem.missingKeys(missing.count).words(folder: folder)
     case .RecipientsChanged:
-        return EditProblem(
-            problem: whoCanOpenChanged(folder),
-            nextStep: "Review the new list before saving here.", reviewFolder: folder)
+        return FolderProblem.changed.words(folder: folder)
     case .RecipientsNotConfirmed:
-        return EditProblem(
-            problem: "paw hasn't confirmed who can open this store",
-            nextStep: "Finish setting up the store, then save again.")
+        return FolderProblem.notConfirmed.words(folder: folder)
     case .NoSuchEntry(let entry):
         return EditProblem(
             problem: "\(EntryRef(path: entry).name) isn't in the store any more",
@@ -56,7 +117,7 @@ func editProblem(_ error: WriteError, folder: String) -> EditProblem {
             problem: problems.first?.message ?? "Something here can't be saved",
             nextStep: "Fix it, then save.")
     case .Policy(let message):
-        return EditProblem(problem: "That password can't be generated", nextStep: message)
+        return .notGenerated(message)
     case .Fault(.storeBusy):
         return EditProblem(problem: StoreBusyWords.problem, nextStep: StoreBusyWords.nextStep)
     case .Fault(let fault):

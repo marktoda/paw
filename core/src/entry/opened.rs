@@ -7,6 +7,8 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use zeroize::Zeroizing;
+
 use crate::PawError;
 use crate::entry::EntryDoc;
 
@@ -40,7 +42,6 @@ pub struct OtpCode {
     pub code: String,
     /// Seconds until the next code: 1 to `period`.
     pub seconds_left: u32,
-    /// Seconds each code lasts.
     pub period: u32,
 }
 
@@ -54,6 +55,8 @@ impl std::fmt::Debug for OtpCode {
 /// letting go of the object.
 #[derive(uniffi::Object)]
 pub struct OpenedEntry {
+    /// The entry's path in the store, without `.gpg`.
+    path: String,
     doc: Mutex<Option<EntryDoc>>,
     /// The content id ([`crate::files::content_id`]) of the file the text
     /// was decrypted from.
@@ -74,18 +77,23 @@ fn field_views(doc: &EntryDoc) -> Vec<FieldView> {
 }
 
 impl OpenedEntry {
-    pub fn new(doc: EntryDoc, content_id: Vec<u8>) -> Arc<Self> {
-        Arc::new(Self { doc: Mutex::new(Some(doc)), content_id })
+    pub fn new(path: &str, doc: EntryDoc, content_id: Vec<u8>) -> Arc<Self> {
+        Arc::new(Self { path: path.to_owned(), doc: Mutex::new(Some(doc)), content_id })
     }
 
-    pub fn decrypted(plaintext: Vec<u8>, content_id: Vec<u8>) -> Result<Arc<Self>, PawError> {
-        Ok(Self::new(EntryDoc::parse(plaintext)?, content_id))
+    pub fn decrypted(
+        path: &str,
+        plaintext: impl Into<Zeroizing<Vec<u8>>>,
+        content_id: Vec<u8>,
+    ) -> Result<Arc<Self>, PawError> {
+        let mut plaintext = plaintext.into();
+        Ok(Self::new(path, EntryDoc::parse(std::mem::take(&mut *plaintext))?, content_id))
     }
 
     fn doc(&self) -> MutexGuard<'_, Option<EntryDoc>> {
-        // A panic while the lock was held cannot leave the text half
-        // written: nothing here edits it.
-        self.doc.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        // Nothing here edits the text, so a panic cannot leave it half
+        // written.
+        crate::locked(&self.doc)
     }
 
     /// What `read` makes of the text; `None` once closed.
@@ -98,8 +106,12 @@ impl OpenedEntry {
         self.read(EntryDoc::duplicate)
     }
 
-    pub(crate) fn content_id(&self) -> &[u8] {
+    pub fn content_id(&self) -> &[u8] {
         &self.content_id
+    }
+
+    pub(crate) fn path(&self) -> &str {
+        &self.path
     }
 }
 

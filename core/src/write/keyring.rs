@@ -38,7 +38,7 @@
 //! addresses), always `-` for the card's key. No phone was ever given such
 //! a key; its `key` and `sub` lines are not read.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -47,20 +47,20 @@ use sha2::{Digest, Sha256};
 
 use super::WriteError;
 use crate::fault::Fault;
-use crate::recipients::{fingerprint_of, hex, key_id};
+use crate::fingerprint::{Fingerprint, hex};
 use crate::path::{folder_and_parents, folder_of, folder_of_gpg_id, gpg_id_in, governing};
 use crate::store::gpg_id::{governing_gpg_id, gpg_id_text, key_digits, parse_gpg_id};
 use crate::files::{MAX_FILE_BYTES, read_bounded, write_atomic};
-use crate::lock::{Exclusive, StoreLock};
+use crate::lock::{Exclusive, Shared, StoreDirs};
+use crate::sync::OpenStore;
+use crate::sync::history::is_regular;
 
 const HEADER: &str = "# paw pinned recipients, version 1";
-const TEMP_PREFIX: &str = ".recipients.tmp-";
 
 /// A public key paw may encrypt to: the card's decryption key.
 #[derive(Clone)]
 pub struct PinnedKey {
-    /// The fingerprint of the key itself, upper-case hex.
-    pub fingerprint: String,
+    pub fingerprint: Fingerprint,
     pub key: PublicKey,
 }
 
@@ -73,8 +73,7 @@ impl std::fmt::Debug for PinnedKey {
 /// What one `.gpg-id` line looks like.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Spec {
-    /// 40 (v4) or 64 (v6) hex digits.
-    Fingerprint(String),
+    Fingerprint(Fingerprint),
     /// 16 hex digits.
     LongId(String),
     /// A short key ID, a name, an e-mail address or anything else: only a
@@ -84,12 +83,11 @@ enum Spec {
 
 impl Spec {
     /// Whether this line names the (sub)key with `fingerprint` by itself:
-    /// by that fingerprint or by its key ID ([`crate::recipients::key_id`],
-    /// as a recipient packet would).
-    fn names(&self, fingerprint: &str) -> bool {
+    /// by that fingerprint or by its key ID, as a recipient packet would.
+    fn names(&self, fingerprint: &Fingerprint) -> bool {
         match self {
             Self::Fingerprint(wanted) => wanted == fingerprint,
-            Self::LongId(id) => key_id(fingerprint) == Some(id.as_str()),
+            Self::LongId(id) => fingerprint.key_id() == id,
             Self::Other => false,
         }
     }
@@ -99,17 +97,25 @@ impl Spec {
 /// names by fingerprint or long key ID; `None` for any other line.
 pub(crate) fn line_key_id(line: &str) -> Option<String> {
     match spec(line) {
-        Spec::Fingerprint(fingerprint) => key_id(&fingerprint).map(str::to_owned),
+        Spec::Fingerprint(fingerprint) => Some(fingerprint.key_id().to_owned()),
         Spec::LongId(id) => Some(id),
         Spec::Other => None,
     }
 }
 
+/// The fingerprint `line` names a key by, if it does.
+pub(crate) fn line_fingerprint(line: &str) -> Option<Fingerprint> {
+    match spec(line) {
+        Spec::Fingerprint(fingerprint) => Some(fingerprint),
+        Spec::LongId(_) | Spec::Other => None,
+    }
+}
+
 fn spec(line: &str) -> Spec {
     match key_digits(line) {
-        Some(digits) if matches!(digits.len(), 40 | 64) => Spec::Fingerprint(digits),
         Some(digits) if digits.len() == 16 => Spec::LongId(digits),
-        _ => Spec::Other,
+        Some(digits) => Fingerprint::parse(&digits).map_or(Spec::Other, Spec::Fingerprint),
+        None => Spec::Other,
     }
 }
 
@@ -121,6 +127,16 @@ pub enum LineStatus {
     Ready { fingerprint: String, bound: bool },
     /// No pinned key matches.
     Missing,
+}
+
+impl LineStatus {
+    /// The status of a line [`Keyring::line_key`] found `found` for.
+    pub(crate) fn of(found: Option<(&PinnedKey, bool)>) -> Self {
+        match found {
+            Some((key, bound)) => Self::Ready { fingerprint: key.fingerprint.to_string(), bound },
+            None => Self::Missing,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -156,43 +172,12 @@ struct Accepted {
     text: String,
 }
 
-/// Every `.gpg-id` committed in the store at `root` (its current branch),
-/// outside hidden folders, as `(path, bytes)`.
-fn all_gpg_ids(root: &Path) -> Result<Vec<(String, Vec<u8>)>, Fault> {
-    let git = |e: git2::Error| Fault::local(format!("could not read the store: {}", e.message()));
-    let repo = git2::Repository::open(root).map_err(git)?;
-    let tree = repo.head().and_then(|h| h.peel_to_tree()).map_err(git)?;
-    let mut found = Vec::new();
-    tree.walk(git2::TreeWalkMode::PreOrder, |folder, entry| {
-        let name = entry.name().unwrap_or_default();
-        if entry.kind() == Some(git2::ObjectType::Tree) {
-            // Hidden folders (`.git`-like, `.extensions`) are not the store's.
-            return if name.starts_with('.') { git2::TreeWalkResult::Skip } else { git2::TreeWalkResult::Ok };
-        }
-        if name == ".gpg-id"
-            && entry.filemode() == i32::from(git2::FileMode::Blob)
-            && let Ok(blob) = repo.find_blob(entry.id())
-        {
-            found.push((format!("{folder}{name}"), blob.content().to_vec()));
-        }
-        git2::TreeWalkResult::Ok
-    })
-    .map_err(git)?;
-    Ok(found)
-}
-
-/// The paths of every `.gpg-id` committed in the store at `root`, outside
-/// hidden folders, e.g. `.gpg-id` and `archive/.gpg-id`.
-pub(crate) fn gpg_id_paths(root: &Path) -> Result<Vec<String>, Fault> {
-    Ok(all_gpg_ids(root)?.into_iter().map(|(path, _)| path).collect())
-}
-
 /// The pinned keys, bindings and `.gpg-id` pins of one store.
 pub struct Keyring {
-    file: PathBuf,
+    store: StoreDirs,
     keys: Vec<PinnedKey>,
     /// `(line, fingerprint)`: the line, trimmed, is satisfied by the key.
-    bindings: Vec<(String, String)>,
+    bindings: Vec<(String, Fingerprint)>,
     /// Every `.gpg-id` as last accepted; `None` before setup recorded them.
     accepted: Option<Vec<Accepted>>,
 }
@@ -226,43 +211,40 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
+fn file(store: &StoreDirs) -> std::path::PathBuf {
+    store.state_dir().join(crate::files::layout::RECIPIENTS)
+}
+
 impl Keyring {
-    /// The store's repository, whose lock covers the keyring.
-    fn repo(&self) -> PathBuf {
-        crate::files::layout::repo_dir(self.file.parent().unwrap_or(Path::new(".")))
-    }
-
-    /// The lock to hold while changing the keyring: its store's.
-    pub fn lock(&self) -> StoreLock {
-        StoreLock::for_repo(&self.repo())
-    }
-
-    /// Empty if nothing has been pinned yet.
-    pub fn open(state_dir: &Path) -> Result<Self, Fault> {
-        let file = state_dir.join(crate::files::layout::RECIPIENTS);
-        let bytes = read_bounded(&file, MAX_FILE_BYTES).map_err(|e| failed("read", e))?.unwrap_or_default();
+    /// The keyring of `store`; empty if nothing has been pinned yet. Its
+    /// changes take the store's lock.
+    pub fn open(store: &StoreDirs) -> Result<Self, Fault> {
+        let bytes = read_bounded(&file(store), MAX_FILE_BYTES).map_err(|e| failed("read", e))?.unwrap_or_default();
         let text = String::from_utf8(bytes).map_err(|e| failed("read", e))?;
-        let mut keyring = Self { file, keys: Vec::new(), bindings: Vec::new(), accepted: None };
+        let mut keyring = Self { store: store.clone(), keys: Vec::new(), bindings: Vec::new(), accepted: None };
         for line in text.lines() {
             let parts: Vec<&str> = line.split(' ').collect();
             match parts.as_slice() {
                 ["key", _, "certificate", ..] => {}
                 ["key", fpr, "card", _primary, _expires, _fingerprints, _emails, packet] => {
+                    let damaged = || failed("read", format!("the key {fpr} is damaged"));
+                    let fingerprint = Fingerprint::parse(fpr).ok_or_else(damaged)?;
                     let key = B64
                         .decode(packet)
                         .ok()
                         .and_then(|bytes| key_from_bytes(&bytes))
-                        .filter(|key| fingerprint_of(key) == *fpr)
-                        .ok_or_else(|| failed("read", format!("the key {fpr} is damaged")))?;
-                    keyring.keys.push(PinnedKey { fingerprint: (*fpr).to_owned(), key });
+                        .filter(|key| Fingerprint::of(key) == fingerprint)
+                        .ok_or_else(damaged)?;
+                    keyring.keys.push(PinnedKey { fingerprint, key });
                 }
                 ["key", ..] => return Err(failed("read", "unknown key source")),
                 ["accepted"] => {
                     keyring.accepted.get_or_insert_with(Vec::new);
                 }
                 ["bind", fpr, spec] => {
-                    let spec = un_b64(spec).ok_or_else(|| failed("read", "a damaged binding"))?;
-                    keyring.bindings.push((spec, (*fpr).to_owned()));
+                    let damaged = || failed("read", "a damaged binding");
+                    let spec = un_b64(spec).ok_or_else(damaged)?;
+                    keyring.bindings.push((spec, Fingerprint::parse(fpr).ok_or_else(damaged)?));
                 }
                 ["gpgid", sha, path, text] => {
                     let damaged = || failed("read", "a damaged .gpg-id record");
@@ -276,8 +258,38 @@ impl Keyring {
         Ok(keyring)
     }
 
+    pub(crate) fn repo(&self) -> &Path {
+        self.store.repo_dir()
+    }
+
+    /// Every `.gpg-id` committed in the store (its current branch), outside
+    /// hidden folders, as `(path, bytes)`, e.g. `.gpg-id` and
+    /// `archive/.gpg-id`.
+    pub(crate) fn committed_gpg_ids(&self) -> Result<Vec<(String, Vec<u8>)>, Fault> {
+        let git = |e: git2::Error| Fault::local(format!("could not read the store: {}", e.message()));
+        let OpenStore { repo, .. } = OpenStore::open(&self.store)?;
+        let tree = repo.head().and_then(|h| h.peel_to_tree()).map_err(git)?;
+        let mut found = Vec::new();
+        tree.walk(git2::TreeWalkMode::PreOrder, |folder, entry| {
+            let name = entry.name().unwrap_or_default();
+            if entry.kind() == Some(git2::ObjectType::Tree) {
+                // Hidden folders (`.git`-like, `.extensions`) are not the store's.
+                return if crate::path::is_hidden(name) { git2::TreeWalkResult::Skip } else { git2::TreeWalkResult::Ok };
+            }
+            if name == crate::path::GPG_ID
+                && is_regular(entry.filemode() as u32)
+                && let Ok(blob) = repo.find_blob(entry.id())
+            {
+                found.push((format!("{folder}{name}"), blob.content().to_vec()));
+            }
+            git2::TreeWalkResult::Ok
+        })
+        .map_err(git)?;
+        Ok(found)
+    }
+
     fn save(&self, held: &Exclusive) -> Result<(), Fault> {
-        debug_assert!(held.covers(&self.repo()), "the keyring changed without its store's lock");
+        debug_assert!(held.covers(self.store.lock()), "the keyring changed without its store's lock");
         let mut text = format!("{HEADER}\n");
         for key in &self.keys {
             text.push_str(&format!("key {} card - - - - {}\n", key.fingerprint, B64.encode(key_bytes(&key.key)?)));
@@ -291,9 +303,7 @@ impl Keyring {
                 text.push_str(&format!("gpgid {} {} {}\n", record.sha, b64(&record.path), b64(&record.text)));
             }
         }
-        let dir = self.file.parent().unwrap_or(Path::new("."));
-        std::fs::create_dir_all(dir).map_err(|e| failed("save", e))?;
-        write_atomic(&self.file, TEMP_PREFIX, text.as_bytes()).map_err(|e| failed("save", e))
+        write_atomic(&file(&self.store), text.as_bytes()).map_err(|e| failed("save", e))
     }
 
     pub fn keys(&self) -> &[PinnedKey] {
@@ -305,34 +315,29 @@ impl Keyring {
         self.accepted.is_some()
     }
 
-    fn pin(&mut self, held: &Exclusive, key: PinnedKey) -> Result<String, Fault> {
-        let fingerprint = key.fingerprint.clone();
-        self.keys.retain(|old| old.fingerprint != fingerprint);
-        self.keys.push(key);
-        self.save(held)?;
-        Ok(fingerprint)
-    }
-
     /// Pins the card's decryption key (from its key session).
     /// Returns its fingerprint. Pinning it again replaces it.
-    pub fn pin_card_key(&mut self, held: &Exclusive, key: &PublicKey) -> Result<String, Fault> {
-        let fingerprint = fingerprint_of(key);
-        self.pin(held, PinnedKey { fingerprint, key: key.clone() })
+    pub fn pin_card_key(&mut self, held: &Exclusive, key: &PublicKey) -> Result<Fingerprint, Fault> {
+        let fingerprint = Fingerprint::of(key);
+        self.keys.retain(|old| old.fingerprint != fingerprint);
+        self.keys.push(PinnedKey { fingerprint: fingerprint.clone(), key: key.clone() });
+        self.save(held)?;
+        Ok(fingerprint)
     }
 
     /// Records that the `.gpg-id` line `line` is satisfied by the pinned key
     /// `fingerprint`, once setup's test decrypt has shown that the card
     /// opens entries written for that line.
-    fn bind(&mut self, held: &Exclusive, line: &str, fingerprint: &str) -> Result<(), Fault> {
+    fn bind(&mut self, held: &Exclusive, line: &str, fingerprint: &Fingerprint) -> Result<(), Fault> {
         let line = line.trim().to_owned();
         self.bindings.retain(|(spec, _)| *spec != line);
-        self.bindings.push((line, fingerprint.to_owned()));
+        self.bindings.push((line, fingerprint.clone()));
         self.save(held)
     }
 
     /// The pinned key that satisfies `line`, and whether by a binding.
     /// Several keys named by one long key ID satisfy it no more than none.
-    fn line_key(&self, line: &str) -> Option<(&PinnedKey, bool)> {
+    pub(crate) fn line_key(&self, line: &str) -> Option<(&PinnedKey, bool)> {
         let trimmed = line.trim();
         let bound = self
             .bindings
@@ -350,19 +355,15 @@ impl Keyring {
         }
     }
 
-    /// How `line` is satisfied.
     pub fn line_status(&self, line: &str) -> LineStatus {
-        match self.line_key(line) {
-            Some((key, bound)) => LineStatus::Ready { fingerprint: key.fingerprint.clone(), bound },
-            None => LineStatus::Missing,
-        }
+        LineStatus::of(self.line_key(line))
     }
 
-    /// How the recipients for entries in `folder` of the store at `root`
-    /// are satisfied, and whether they are the ones accepted. Reads the
-    /// working copy; changes nothing.
-    pub fn folder_recipients(&self, root: &Path, folder: &str) -> Result<FolderRecipients, Fault> {
-        let (gpg_id, bytes) = governing_gpg_id(root, folder)?;
+    /// How the recipients for entries in `folder` are satisfied, and
+    /// whether they are the ones accepted. Reads the working copy; changes
+    /// nothing.
+    pub fn folder_recipients(&self, _reading: &Shared, folder: &str) -> Result<FolderRecipients, Fault> {
+        let (gpg_id, bytes) = governing_gpg_id(self.repo(), folder)?;
         let text = gpg_id_text(&gpg_id, &bytes)?;
         let accepted = self.accepted.as_deref().and_then(|all| {
             let path = governing(folder, |file| all.iter().any(|a| a.path == file))?;
@@ -391,15 +392,14 @@ impl Keyring {
     /// key, in `.gpg-id` order. Refused unless the recipients are the
     /// accepted ones and every line is satisfied; every unsatisfied line is
     /// named. Accepts nothing by itself.
-    pub fn resolve(&self, root: &Path, folder: &str) -> Result<Vec<PublicKey>, WriteError> {
-        let recipients = self.folder_recipients(root, folder)?;
+    pub fn resolve(&self, reading: &Shared, folder: &str) -> Result<Vec<PublicKey>, WriteError> {
+        let recipients = self.folder_recipients(reading, folder)?;
         if !recipients.confirmed {
             return Err(WriteError::RecipientsNotConfirmed);
         }
         if recipients.changed {
             return Err(WriteError::RecipientsChanged {
                 gpg_id: recipients.gpg_id,
-                before_gpg_id: recipients.accepted_gpg_id,
                 before: recipients.accepted_lines,
                 after: recipients.lines.into_iter().map(|l| l.line).collect(),
             });
@@ -409,7 +409,7 @@ impl Keyring {
         for RecipientLine { line, .. } in &recipients.lines {
             match self.line_key(line) {
                 Some((key, _)) => {
-                    if !keys.iter().any(|k| fingerprint_of(k) == key.fingerprint) {
+                    if !keys.iter().any(|k| Fingerprint::of(k) == key.fingerprint) {
                         keys.push(key.key.clone());
                     }
                 }
@@ -429,8 +429,9 @@ impl Keyring {
     /// any earlier record. The only acceptance that is not about one folder
     /// the person reviewed; call it once the store is cloned and shown. One
     /// that is not text is left out: nothing can be saved under it.
-    pub fn accept_all_recipients_at_setup(&mut self, held: &Exclusive, root: &Path) -> Result<(), Fault> {
-        let all = all_gpg_ids(root)?
+    pub fn accept_all_recipients_at_setup(&mut self, held: &Exclusive) -> Result<(), Fault> {
+        let all = self
+            .committed_gpg_ids()?
             .into_iter()
             .filter_map(|(path, bytes)| {
                 let text = gpg_id_text(&path, &bytes).ok()?.to_owned();
@@ -445,8 +446,8 @@ impl Keyring {
     /// what changed: the `.gpg-id` that governs it now is recorded, and any
     /// accepted one between it and the folder that no longer exists is
     /// dropped. Other folders' records are left as they are.
-    pub fn accept_recipients(&mut self, held: &Exclusive, root: &Path, folder: &str) -> Result<(), WriteError> {
-        let (path, bytes) = governing_gpg_id(root, folder)?;
+    pub fn accept_recipients(&mut self, held: &Exclusive, folder: &str) -> Result<(), WriteError> {
+        let (path, bytes) = governing_gpg_id(self.repo(), folder)?;
         let Some(accepted) = self.accepted.as_mut() else {
             return Err(WriteError::RecipientsNotConfirmed);
         };
@@ -477,20 +478,18 @@ impl Keyring {
     pub fn bind_card_for_opened_entry(
         &mut self,
         held: &Exclusive,
-        root: &Path,
-        card_fingerprint: &str,
+        card_fingerprint: &Fingerprint,
         entry: &str,
         ciphertext: &[u8],
     ) -> Result<Vec<String>, Fault> {
-        let card_fingerprint = card_fingerprint.trim().to_ascii_uppercase();
         let names_card = crate::recipients::entry_recipients(ciphertext)
-            .is_ok_and(|found| crate::recipients::names_key(&found.keys, &card_fingerprint));
+            .is_ok_and(|found| crate::recipients::names_key(&found.keys, card_fingerprint));
         if !names_card {
             return Ok(Vec::new());
         }
         let folder = folder_of(entry);
-        let recipients = self.folder_recipients(root, folder)?;
-        self.bind_one_open_line(held, recipients, &card_fingerprint)
+        let recipients = self.folder_recipients(held, folder)?;
+        self.bind_one_open_line(held, recipients, card_fingerprint)
     }
 
     /// Binds the card to the one open line of `recipients`, unless a line
@@ -499,7 +498,7 @@ impl Keyring {
         &mut self,
         held: &Exclusive,
         recipients: FolderRecipients,
-        card_fingerprint: &str,
+        card_fingerprint: &Fingerprint,
     ) -> Result<Vec<String>, Fault> {
         // A line already means the card's key (it names it, or was bound
         // before): every line still open is someone else's, and binding one
@@ -508,7 +507,7 @@ impl Keyring {
         let card_has_a_line = recipients
             .lines
             .iter()
-            .any(|line| matches!(&line.status, LineStatus::Ready { fingerprint, .. } if *fingerprint == card_fingerprint));
+            .any(|line| matches!(&line.status, LineStatus::Ready { fingerprint, .. } if fingerprint == card_fingerprint.as_str()));
         if card_has_a_line {
             return Ok(Vec::new());
         }

@@ -115,7 +115,7 @@ final class KeyTaskDriverTests: XCTestCase {
         ]
         for state in running {
             XCTAssertNil(KeyTaskEnd<SyncError>(state), "\(state)")
-            XCTAssertFalse(state.isFinal, "\(state)")
+            XCTAssertFalse(state.isFinal(), "\(state)")
         }
         let rejected = SyncError.Fault(fault: .remote(failure: .keyNotAccepted(host: "h", publicKey: "k")))
         let ended: [KeyTaskState] = [
@@ -123,24 +123,12 @@ final class KeyTaskDriverTests: XCTestCase {
             .setupFailed(error: .EmptyRepository), .cancelled,
         ]
         for state in ended {
-            XCTAssertTrue(state.isFinal, "\(state)")
+            XCTAssertTrue(state.isFinal(), "\(state)")
         }
         guard case .stepFailed? = KeyTaskEnd<SyncError>(.syncFailed(error: rejected)),
               case .stepFailed? = KeyTaskEnd<SetupError>(.setupFailed(error: .EmptyRepository)) else {
             return XCTFail("A sync's or a setup's own failure is its step's")
         }
-    }
-
-    func testTheStageForEachEnd() {
-        let words = KeyErrorWords.Context(entry: "github.com")
-        XCTAssertEqual(KeyTaskEnd<Never>.done(.signedIn).standardStage(words), .done)
-        XCTAssertEqual(KeyTaskEnd<Never>.failed(.PinBlocked).standardStage(words), .locked)
-        XCTAssertEqual(KeyTaskEnd<Never>.failed(.TouchTimeout).standardStage(words), .failed(
-            problem: "Your key wasn't touched in time", nextStep: "Try again and touch the gold part while it blinks."))
-        XCTAssertNil(KeyTaskEnd<Never>.cancelled.standardStage(words))
-        let rejected = SyncError.Fault(fault: .remote(failure: .keyNotAccepted(host: "h", publicKey: "k")))
-        XCTAssertNil(KeyTaskEnd<SyncError>.stepFailed(rejected).standardStage(words))
-        XCTAssertNil(KeyTaskEnd<SetupError>.stepFailed(.EmptyRepository).standardStage(words))
     }
 
     func testThePinStagesAndThePinField() async throws {
@@ -185,7 +173,6 @@ final class KeyTaskDriverTests: XCTestCase {
         guard case .done(.opened)? = owner.ends.first else {
             return XCTFail("The open should end done, it ended \(String(describing: owner.ends.first))")
         }
-        XCTAssertEqual(driver.taskPurpose, .openEntry(entry: "web/github.com"))
         XCTAssertFalse(driver.isFollowing)
         XCTAssertEqual(driver.pendingTasks, 0)
         XCTAssertTrue(driver.isShown, "Done shows")

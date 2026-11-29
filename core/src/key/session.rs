@@ -11,7 +11,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use openpgp_card::Card;
 use openpgp_card::state::Open;
@@ -21,11 +21,14 @@ use super::kdf::{self, PinKdf};
 use super::keylog::{self, KeyLog, Sink};
 use super::apdu::{self, Verify};
 use super::task::TaskSide;
+use super::touch::{self, TouchWatch};
+use super::touch_clock::{TouchClock, TouchExpectation};
 use super::wire::Wire;
 use super::{FAST_REFUSAL, KeyError, MAX_PIN_LEN, MIN_PIN_LEN, PIN_BACKGROUND_LIMIT};
 use crate::clock::Clock;
 use crate::ssh::SshPublicKey;
-use super::card::{self, CardConnection, CardInfo};
+use super::card::{self, CardConnection, CardInfo, KeySlot};
+use super::enrolment::{KeyIdentity, KeyMismatch};
 
 /// A user PIN of a plausible length, wiped when dropped. It has no
 /// `Display`, and its `Debug` shows nothing of it.
@@ -59,11 +62,9 @@ impl std::fmt::Debug for Pin {
     }
 }
 
-/// Why a card job stopped.
+/// Why a key task's work stopped.
 #[derive(Debug)]
 pub(crate) enum Halt {
-    /// The PIN is needed from the person; `Some` says why it is asked again.
-    AskPin(Option<KeyError>),
     Fail(KeyError),
     /// The task was cancelled.
     Cancelled,
@@ -72,6 +73,28 @@ pub(crate) enum Halt {
 impl From<KeyError> for Halt {
     fn from(error: KeyError) -> Self {
         Self::Fail(error)
+    }
+}
+
+/// Why a card job stopped: a [`Halt`], or the PIN is needed from the
+/// person. [`KeySession::unlocked`] asks for it and runs the job again; a
+/// job run on its own ([`KeySession::run`]) has to say what that means.
+#[derive(Debug)]
+pub(crate) enum CardStop {
+    /// `Some` says why it is asked again.
+    AskPin(Option<KeyError>),
+    Halt(Halt),
+}
+
+impl From<Halt> for CardStop {
+    fn from(halt: Halt) -> Self {
+        Self::Halt(halt)
+    }
+}
+
+impl From<KeyError> for CardStop {
+    fn from(error: KeyError) -> Self {
+        Self::Halt(Halt::Fail(error))
     }
 }
 
@@ -102,6 +125,18 @@ struct State {
     forgets: u64,
     /// Tasks to wake when the session ends.
     tasks: Vec<Weak<dyn TaskSide>>,
+    /// When each slot last answered the command that may wait for a touch.
+    decryption_touch: TouchClock,
+    authentication_touch: TouchClock,
+}
+
+impl State {
+    fn touch_clock(&mut self, slot: KeySlot) -> &mut TouchClock {
+        match slot {
+            KeySlot::Decryption => &mut self.decryption_touch,
+            KeySlot::Authentication => &mut self.authentication_touch,
+        }
+    }
 }
 
 /// One connected key, from plug-in to removal.
@@ -119,9 +154,19 @@ pub struct KeySession {
 }
 
 /// What the PIN stage shows.
+#[derive(Clone, Copy)]
 pub(crate) struct PinPrompt {
     pub(crate) tries_left: u8,
     pub(crate) forgot_after_background: bool,
+}
+
+/// The first stage a task's card work shows.
+pub(crate) enum FirstStage {
+    Pin(PinPrompt),
+    /// The PIN is held and another job has the card.
+    Busy,
+    /// The PIN is held.
+    Working,
 }
 
 fn read_error(wire: &Wire, error: card::CardError) -> KeyError {
@@ -134,16 +179,14 @@ fn read_error(wire: &Wire, error: card::CardError) -> KeyError {
 
 impl KeySession {
     /// Reads the key's identity, key slots and touch policies. No PIN, no
-    /// touch. Every command goes to a key log written to `sink`, if given;
-    /// `again` says the port had read a key before.
+    /// touch. Every command goes to a key log written to `sink`, if given.
     pub(crate) fn open(
         transport: Arc<dyn CardConnection>,
         uptime: Arc<dyn Clock>,
         sink: Option<Arc<Sink>>,
-        again: bool,
     ) -> Result<Arc<Self>, KeyError> {
         let log = KeyLog::new(sink);
-        log.line(if again { "session start (key read again)" } else { "session start" });
+        log.line("session start");
         let wire = Wire::logged(transport, log.clone());
         let opened = Self::read(wire, uptime);
         match &opened {
@@ -152,8 +195,8 @@ impl KeySession {
                 log.line(format!(
                     "session ready: PIN tries left {}, touch decryption {}, authentication {}",
                     info.pin_tries_left,
-                    keylog::touch_words(info.decryption_touch),
-                    keylog::touch_words(info.authentication_touch),
+                    info.decryption_touch.words(),
+                    info.authentication_touch.words(),
                 ));
             }
             Err(error) => log.line(format!("session failed to start: {}", keylog::error_name(error))),
@@ -170,6 +213,8 @@ impl KeySession {
         let ssh_key = card::card_ssh_public_key(wire.clone()).map_err(|e| read_error(&wire, e))?;
         let pin_kdf = PinKdf::read(&wire)?;
         let tries_left = info.pin_tries_left;
+        let (decryption_touch, authentication_touch) =
+            (TouchClock::new(info.decryption_touch), TouchClock::new(info.authentication_touch));
         Ok(Arc::new_cyclic(|me| Self {
             me: me.clone(),
             wire,
@@ -185,6 +230,8 @@ impl KeySession {
                 deverify_pending: false,
                 forgets: 0,
                 tasks: Vec::new(),
+                decryption_touch,
+                authentication_touch,
             }),
             card_free: Condvar::new(),
         }))
@@ -252,19 +299,49 @@ impl KeySession {
         self.wire.log()
     }
 
-    pub(crate) fn card_busy(&self) -> bool {
-        self.lock().card_busy
-    }
-
-    pub(crate) fn pin_prompt(&self) -> PinPrompt {
+    fn pin_prompt(&self) -> PinPrompt {
         self.apply_background_limit();
         let state = self.lock();
         PinPrompt { tries_left: state.tries_left, forgot_after_background: state.forgot_after_background }
     }
 
-    pub(crate) fn holds_pin_now(&self) -> bool {
-        self.apply_background_limit();
-        self.lock().pin.is_some()
+    /// How this key differs from `expected`, or `None` if it is that key or
+    /// nothing is expected.
+    pub(crate) fn mismatch(&self, expected: Option<&KeyIdentity>) -> Option<KeyMismatch> {
+        expected.and_then(|expected| expected.check(&KeyIdentity::of(self.card_info())))
+    }
+
+    /// Where a task on this key starts, or why it is refused before any PIN
+    /// or touch: a card that is not `expected`, what the task's own `needs`
+    /// refuses (it gives the task what it found), and what
+    /// [`Self::first_stage`] refuses.
+    pub(crate) fn preflight<T>(
+        &self,
+        expected: Option<&KeyIdentity>,
+        needs: impl FnOnce(&Self) -> Result<T, KeyError>,
+    ) -> Result<(FirstStage, T), KeyError> {
+        if let Some(mismatch) = self.mismatch(expected) {
+            return Err(KeyError::DifferentKey { mismatch: Box::new(mismatch) });
+        }
+        let found = needs(self)?;
+        Ok((self.first_stage()?, found))
+    }
+
+    /// The first stage of card work with the PIN, or why it cannot start: a
+    /// card whose PIN KDF paw cannot follow would count any PIN as wrong,
+    /// and a blocked PIN takes none.
+    pub(crate) fn first_stage(&self) -> Result<FirstStage, KeyError> {
+        if let PinKdf::Unsupported(why) = &self.identity.pin_kdf {
+            return Err(kdf::unsupported(why));
+        }
+        if self.holds_pin() {
+            return Ok(if self.lock().card_busy { FirstStage::Busy } else { FirstStage::Working });
+        }
+        let prompt = self.pin_prompt();
+        if prompt.tries_left == 0 {
+            return Err(KeyError::PinBlocked);
+        }
+        Ok(FirstStage::Pin(prompt))
     }
 
     /// If paw has been in the background for the limit or longer, the PIN
@@ -316,8 +393,7 @@ impl KeySession {
         }
     }
 
-    /// Sends the de-verify on its own thread, then frees the card. The card
-    /// must already be marked busy.
+    /// The card must already be marked busy.
     fn deverify_in_background(&self) {
         let spawned = self.me.upgrade().map(|session| {
             std::thread::Builder::new().name("paw-card-forget".into()).spawn(move || session.deverify_and_release())
@@ -376,6 +452,48 @@ impl KeySession {
         self.lock().pin.as_ref().map(Pin::copy)
     }
 
+    /// Runs `op`, which sends `slot`'s command that may wait for a touch
+    /// (PSO:DECIPHER or INTERNAL AUTHENTICATE), in a card job: `Touch` is
+    /// shown as the slot's policy says, and the slot's touch clock notes an
+    /// answer. A failure the card explains ends in a [`CardStop`]: the key went
+    /// away, refused for its security conditions ([`Self::refused`]), or
+    /// answered another status word. `Ok(Err(_))` is a failure of `op`
+    /// after the card said yes, or nothing.
+    pub(super) fn touch_op<T, E>(
+        &self,
+        task: &Arc<dyn TaskSide>,
+        slot: KeySlot,
+        op: impl FnOnce() -> Result<T, E>,
+    ) -> Result<Result<T, E>, CardStop> {
+        let info = self.card_info();
+        let (policy, ins, step, name) = match slot {
+            KeySlot::Decryption => (info.decryption_touch, apdu::PSO, "decrypting", "decryption"),
+            KeySlot::Authentication => {
+                (info.authentication_touch, apdu::INTERNAL_AUTHENTICATE, "signing", "authentication")
+            }
+        };
+        let _watch = TouchWatch::arm(&self.wire, task, policy, name);
+        self.wire.clear_last();
+        let sent = Instant::now();
+        let error = match op() {
+            Ok(answer) => {
+                self.lock().touch_clock(slot).used_at(Instant::now());
+                return Ok(Ok(answer));
+            }
+            Err(error) => error,
+        };
+        if self.wire.failed() {
+            return Err(KeyError::KeyRemoved.into());
+        }
+        match self.wire.last() {
+            Some((last, sw)) if last == ins && apdu::security_refusal(sw) => {
+                Err(self.refused(task.as_ref(), step, sw, touch::possible(policy), sent.elapsed()))
+            }
+            Some((_, sw)) if sw != apdu::SW_OK => Err(apdu::unexpected(step, sw).into()),
+            _ => Ok(Err(error)),
+        }
+    }
+
     /// What it means that the card refused PSO:DECIPHER or INTERNAL
     /// AUTHENTICATE with `sw` (`6982` or `6985`) after `elapsed`.
     /// `touch_possible` says the slot's policy can ask for a touch. Called
@@ -400,22 +518,22 @@ impl KeySession {
     ///
     /// A card that cannot say whether the PIN is verified is judged on the
     /// time alone.
-    pub(crate) fn refused(&self, task: &dyn TaskSide, step: &str, sw: u16, touch_possible: bool, elapsed: Duration) -> Halt {
+    fn refused(&self, task: &dyn TaskSide, step: &str, sw: u16, touch_possible: bool, elapsed: Duration) -> CardStop {
         let check = match self.wire.send(&apdu::CHECK_PIN) {
             Ok((_, check)) => check,
-            Err(error) => return Halt::Fail(error),
+            Err(error) => return error.into(),
         };
         let slow = elapsed >= FAST_REFUSAL;
-        let (halt, reading) = match apdu::verify(check) {
+        let (halt, reading): (CardStop, &str) = match apdu::verify(check) {
             Verify::Verified | Verify::Other(_) if touch_possible && slow => {
-                (Halt::Fail(KeyError::TouchTimeout), "a touch timeout")
+                (KeyError::TouchTimeout.into(), "a touch timeout")
             }
             Verify::Verified | Verify::Other(_) if touch_possible => (
-                Halt::Fail(KeyError::Reader { detail: format!("{step}: the key refused at once ({sw:04X})") }),
+                KeyError::Reader { detail: format!("{step}: the key refused at once ({sw:04X})") }.into(),
                 "a refusal, too quick for a touch timeout",
             ),
             Verify::Verified | Verify::Other(_) => (
-                Halt::Fail(KeyError::Reader { detail: format!("{step}: the key refused ({sw:04X})") }),
+                KeyError::Reader { detail: format!("{step}: the key refused ({sw:04X})") }.into(),
                 "a refusal, and the slot asks for no touch",
             ),
             Verify::NotVerified { tries_left } => {
@@ -425,19 +543,17 @@ impl KeySession {
                 self.drop_pin("the key lost its verification");
                 if task.note_pin_lost() > 1 {
                     (
-                        Halt::Fail(KeyError::Reader {
-                            detail: format!("{step}: the key lost the PIN twice ({sw:04X})"),
-                        }),
+                        KeyError::Reader { detail: format!("{step}: the key lost the PIN twice ({sw:04X})") }.into(),
                         "the PIN lost a second time",
                     )
                 } else {
-                    (Halt::AskPin(Some(KeyError::PinForgotten)), "the PIN lost, ask again")
+                    (CardStop::AskPin(Some(KeyError::PinForgotten)), "the PIN lost, ask again")
                 }
             }
             Verify::Blocked => {
                 self.set_tries(0);
                 self.drop_pin("the key is locked");
-                (Halt::Fail(KeyError::PinBlocked), "the PIN is blocked")
+                (KeyError::PinBlocked.into(), "the PIN is blocked")
             }
         };
         self.log().line(format!(
@@ -480,28 +596,29 @@ impl KeySession {
     pub(crate) fn unlocked<T>(
         &self,
         task: &dyn TaskSide,
-        mut op: impl FnMut(&mut CardJob<'_>) -> Result<T, Halt>,
+        mut op: impl FnMut(&mut CardJob<'_>) -> Result<T, CardStop>,
     ) -> Result<T, Halt> {
         let mut last_error = None;
         loop {
-            let supplied = if self.holds_pin_now() { None } else { Some(self.ask_pin(task, last_error.take())?) };
+            let supplied = match self.first_stage()? {
+                FirstStage::Pin(prompt) => Some(self.ask_pin(task, prompt, last_error.take())?),
+                FirstStage::Busy | FirstStage::Working => None,
+            };
             match self.run(task, |job| {
                 job.unlock(supplied)?;
                 op(job)
             }) {
-                Err(Halt::AskPin(why)) => last_error = why,
-                other => return other,
+                Ok(done) => return Ok(done),
+                Err(CardStop::AskPin(why)) => last_error = why,
+                Err(CardStop::Halt(halt)) => return Err(halt),
             }
         }
     }
 
     /// Asks `task` for the PIN until one of a plausible length is typed.
-    fn ask_pin(&self, task: &dyn TaskSide, mut last_error: Option<KeyError>) -> Result<Pin, Halt> {
+    /// One that is not costs no try, so the prompt stays as it was.
+    fn ask_pin(&self, task: &dyn TaskSide, prompt: PinPrompt, mut last_error: Option<KeyError>) -> Result<Pin, Halt> {
         loop {
-            let prompt = self.pin_prompt();
-            if prompt.tries_left == 0 {
-                return Err(Halt::Fail(KeyError::PinBlocked));
-            }
             let mut typed = task.ask_pin(self, prompt, last_error.take())?;
             match Pin::new(std::mem::take(&mut *typed)) {
                 Ok(pin) => return Ok(pin),
@@ -515,8 +632,8 @@ impl KeySession {
     pub(crate) fn run<T>(
         &self,
         task: &dyn TaskSide,
-        job: impl FnOnce(&mut CardJob<'_>) -> Result<T, Halt>,
-    ) -> Result<T, Halt> {
+        job: impl FnOnce(&mut CardJob<'_>) -> Result<T, CardStop>,
+    ) -> Result<T, CardStop> {
         self.apply_background_limit();
         let guard = match self.acquire(task) {
             Ok(guard) => guard,
@@ -524,19 +641,19 @@ impl KeySession {
                 if self.wire.failed() {
                     self.end();
                 }
-                return Err(halt);
+                return Err(halt.into());
             }
         };
         task.show_working();
         let forgets = self.lock().forgets;
         let result = match card::open(self.wire.clone()) {
             Ok(card) => job(&mut CardJob { session: self, card, forgets }),
-            Err(e) => Err(Halt::Fail(read_error(&self.wire, e))),
+            Err(e) => Err(read_error(&self.wire, e).into()),
         };
         drop(guard);
         if self.wire.failed() {
             self.end();
-            return Err(Halt::Fail(KeyError::KeyRemoved));
+            return Err(KeyError::KeyRemoved.into());
         }
         result
     }
@@ -598,28 +715,23 @@ impl<'a> CardJob<'a> {
     ///
     /// No VERIFY is ever sent with no tries left. A card with a PIN KDF
     /// (read when it was plugged in) is sent the derived PIN.
-    pub(crate) fn unlock(&mut self, supplied: Option<Pin>) -> Result<(), Halt> {
+    pub(crate) fn unlock(&mut self, supplied: Option<Pin>) -> Result<(), CardStop> {
         let session = self.session;
-        // A card whose PIN KDF paw cannot follow would count any PIN as
-        // wrong: refuse before asking for one.
-        if let PinKdf::Unsupported(why) = &session.identity.pin_kdf {
-            return Err(Halt::Fail(kdf::unsupported(why)));
-        }
         if let Some(pin) = supplied {
             if session.lock().tries_left == 0 {
-                return Err(Halt::Fail(KeyError::PinBlocked));
+                return Err(KeyError::PinBlocked.into());
             }
             return match self.verify(&pin)? {
                 Verified::Yes => {
                     session.hold(pin, self.forgets);
                     Ok(())
                 }
-                Verified::Wrong { tries_left } => Err(Halt::AskPin(Some(KeyError::WrongPin { tries_left }))),
-                Verified::Blocked => Err(Halt::Fail(KeyError::PinBlocked)),
+                Verified::Wrong { tries_left } => Err(CardStop::AskPin(Some(KeyError::WrongPin { tries_left }))),
+                Verified::Blocked => Err(KeyError::PinBlocked.into()),
             };
         }
 
-        let Some(pin) = session.held_pin() else { return Err(Halt::AskPin(None)) };
+        let Some(pin) = session.held_pin() else { return Err(CardStop::AskPin(None)) };
         let (_, sw) = session.wire.send(&apdu::CHECK_PIN)?;
         let tries_left = match apdu::verify(sw) {
             Verify::Verified => return Ok(()),
@@ -633,17 +745,17 @@ impl<'a> CardJob<'a> {
         session.set_tries(tries_left);
         if tries_left == 0 {
             session.drop_pin("the key is locked");
-            return Err(Halt::Fail(KeyError::PinBlocked));
+            return Err(KeyError::PinBlocked.into());
         }
         match self.verify(&pin)? {
             Verified::Yes => Ok(()),
             Verified::Wrong { tries_left } => {
                 session.drop_pin("the key refused it");
-                Err(Halt::AskPin(Some(KeyError::HeldPinRejected { tries_left })))
+                Err(CardStop::AskPin(Some(KeyError::HeldPinRejected { tries_left })))
             }
             Verified::Blocked => {
                 session.drop_pin("the key is locked");
-                Err(Halt::Fail(KeyError::PinBlocked))
+                Err(KeyError::PinBlocked.into())
             }
         }
     }
@@ -691,18 +803,18 @@ impl KeySession {
         self.identity.pin_kdf.status()
     }
 
+    /// Whether `slot`'s next use will wait for a touch, by its policy and
+    /// when it last answered on this key: a cached touch lasts a while.
+    pub fn touch_expectation(&self, slot: KeySlot) -> TouchExpectation {
+        self.lock().touch_clock(slot).expectation()
+    }
+
     /// Whether paw holds the PIN, so the next task skips the PIN stage.
     /// Answered from memory: if the background limit has passed, the PIN
     /// is dropped and the card de-verified on another thread.
     pub fn holds_pin(&self) -> bool {
-        self.holds_pin_now()
-    }
-
-    /// This session's key log, oldest line first, times at `utc_offset_secs`
-    /// from UTC: its last card commands (instruction, P1, P2, status word,
-    /// timings) and task and session events. No data, no PIN, no names.
-    pub fn diagnostics(&self, utc_offset_secs: i32) -> String {
-        self.log().text(utc_offset_secs)
+        self.apply_background_limit();
+        self.lock().pin.is_some()
     }
 
     /// Lock now: drops the PIN from memory before it returns, and

@@ -24,7 +24,7 @@ extension SyncFailure {
             nextStep: waiting(unpushed), details: [describe(error)], pill: "Check failed")
     }
 
-    static func cancelled(during kind: SyncKind, unpushed: Int) -> SyncFailure {
+    static func cancelled(during kind: SyncKind) -> SyncFailure {
         let problem = switch kind {
         case .send: "Sending was cancelled."
         case .refresh: "Checking was cancelled."
@@ -106,10 +106,10 @@ extension SyncFailure {
             pill = "Offline"
         case .hostKeyChanged(let host, let expected, let presented, _):
             self.kind = .hostKeyChanged
-            problem = "\(host)'s identity changed"
+            problem = hostIdentityChanged(host)
             nextStep = "Sync is stopped and nothing was sent. If the server's admin confirms the change, "
                 + "remove the store in Settings and set it up again."
-            details = ["Expected \(expected.joined(separator: " or "))", "It presented \(presented)"]
+            details = [HostKeyWords.expected(expected.joined(separator: " or ")), HostKeyWords.presented(presented)]
             pill = "Sync stopped \u{00B7} Review"
         case .keyNotAccepted:
             self.kind = .keyNotAccepted
@@ -125,7 +125,7 @@ extension SyncFailure {
             self.kind = .refusedRemote
             problem = Self.refusedRemoteProblem
             nextStep = Self.refusedRemoteNextStep(unpushed: unpushed)
-            pill = "Sync paused \u{00B7} Review"
+            pill = SyncWords.paused
         case .pushRefused(let message):
             self.kind = .pushRefused
             problem = "\(host) refused your changes"
@@ -162,23 +162,13 @@ extension SyncFailure {
         case .reencrypt: "Couldn't re-encrypt your changes"
         }
     }
+}
 
-    /// The step the inline row offers.
-    var actionTitle: String? {
-        switch kind {
-        case .hostKeyChanged: "Open Settings"
-        case .refusedRemote: "Show names"
-        case .cancelled: nil
-        default: "Try again"
-        }
-    }
-
-    /// Whether that step asks for the key (the disc on the button): Try
-    /// again does.
-    var actionNeedsKey: Bool {
-        switch kind {
-        case .hostKeyChanged, .refusedRemote, .cancelled: false
-        default: true
+extension SyncFailure.Step {
+    var title: String {
+        switch self {
+        case .tryAgain: "Try again"
+        case .openSettings: "Open Settings"
         }
     }
 }
@@ -186,7 +176,7 @@ extension SyncFailure {
 /// What the key sheet's words name during a sync: the store, and that the
 /// waiting changes are still here when the key stops.
 func syncKeyWords(during kind: SyncKind, unpushed: Int) -> KeyErrorWords.Context {
-    KeyErrorWords.Context(entry: "your store", waiting: kind == .refresh ? "" : SyncFailure.waiting(unpushed))
+    KeyErrorWords.Context(entry: StoreWords.asEntry, waiting: kind == .refresh ? "" : SyncFailure.waiting(unpushed))
 }
 
 /// Why a held-back change can't be re-encrypted, in a few words; `nil`
@@ -218,7 +208,7 @@ extension BackgroundRun.Outcome {
         case .locked: "iPhone was locked"
         case .noStore: "No store yet"
         case .notSignedIn: "Not signed in to GitHub"
-        case .notLinked: "No store chosen"
+        case .notLinked: GitHubWords.noStoreChosen
         case .upToDate: "Up to date"
         case .broughtIn: "Brought in changes"
         case .paused: "Paused"
@@ -237,7 +227,7 @@ extension SyncKind {
     func working(unpushed: Int) -> String {
         switch self {
         case .send: "Sending \(changeCount(unpushed))\u{2026}"
-        case .refresh: "Checking for changes\u{2026}"
+        case .refresh: SyncWords.checking
         case .reencrypt: "Re-encrypting\u{2026}"
         }
     }
@@ -248,14 +238,21 @@ func syncAgo(_ date: Date, now: Date = Date()) -> String {
     let seconds = now.timeIntervalSince(date)
     if seconds < 60 { return "just now" }
     if seconds < 3_600 { return "\(Int(seconds / 60)) min ago" }
+    let day = pastDay(date, now: now)
+    return day.today ? "at \(day.words)" : "on \(day.words)"
+}
+
+/// "14:02" today, "Mon" within a week, else "3 Nov": the scale the sync
+/// status and the unsent list share.
+func pastDay(_ date: Date, now: Date) -> (today: Bool, words: String) {
     let calendar = Calendar.current
     if calendar.isDate(date, inSameDayAs: now) {
-        return "at \(date.formatted(date: .omitted, time: .shortened))"
+        return (true, date.formatted(date: .omitted, time: .shortened))
     }
     if let days = calendar.dateComponents([.day], from: date, to: now).day, days < 7 {
-        return "on \(date.formatted(.dateTime.weekday(.abbreviated)))"
+        return (false, date.formatted(.dateTime.weekday(.abbreviated)))
     }
-    return "on \(date.formatted(.dateTime.day().month(.abbreviated)))"
+    return (false, date.formatted(.dateTime.day().month(.abbreviated)))
 }
 
 /// A queue or host-key change that failed, in one sentence. The core
@@ -328,16 +325,20 @@ extension ChangeQueue {
 }
 
 enum SyncWords {
+    static let checking = "Checking for changes\u{2026}"
+
     /// The queue of unsent changes couldn't be opened: nothing sends or
     /// checks for changes until paw opens the store again.
     static let off = "Sync is off"
-}
 
-/// A key an entry is encrypted for, as its file names it.
-func recipientWords(_ recipient: Recipient) -> String {
-    switch recipient {
-    case .keyId(let id): "key ID \(id)"
-    case .fingerprint(let fingerprint): "key \(fingerprint)"
-    case .hidden: "a hidden recipient"
+    /// The pill while the remote needs looking at first.
+    static let paused = "Sync paused \u{00B7} Review"
+
+    /// Why changes are held back, under how many there are.
+    static let heldBackReason = "Who can open the folder changed after you saved."
+
+    /// The git remote's history was replaced.
+    static func replaced(host: String) -> String {
+        "The store on \(host) was replaced"
     }
 }

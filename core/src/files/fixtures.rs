@@ -4,12 +4,18 @@
 use std::path::Path;
 
 use super::layout;
+use crate::lock::StoreDirs;
 
 const FINGERPRINT: &str = "0123456789ABCDEF0123456789ABCDEF01234567";
+const AUTH_FINGERPRINT: &str = "89ABCDEF0123456789ABCDEF0123456789ABCDEF";
 const SSH_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
 
 fn state() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
+}
+
+fn dirs(dir: &tempfile::TempDir) -> StoreDirs {
+    StoreDirs::new(dir.path())
 }
 
 fn put(dir: &Path, name: &str, bytes: &[u8]) {
@@ -23,16 +29,17 @@ fn get(dir: &Path, name: &str) -> Vec<u8> {
 #[test]
 fn the_enrolled_key() {
     use crate::key::enrolment::{load_enrolment, save_enrolment};
-    let bytes = format!("ident=0006:12345678\ndecryption_fingerprint={FINGERPRINT}\nauthentication_fingerprint=AB12\n");
+    let bytes = format!("ident=0006:12345678\ndecryption_fingerprint={FINGERPRINT}\nauthentication_fingerprint={AUTH_FINGERPRINT}\n");
     let dir = state();
     put(dir.path(), layout::ENROLLED_KEY, bytes.as_bytes());
-    let key = load_enrolment(dir.path()).unwrap().unwrap();
+    let key = load_enrolment(&dirs(&dir)).unwrap().unwrap();
     assert_eq!(key.ident, "0006:12345678");
-    assert_eq!(key.decryption_fingerprint.as_deref(), Some(FINGERPRINT));
-    assert_eq!(key.authentication_fingerprint.as_deref(), Some("AB12"));
+    assert_eq!(key.decryption_fingerprint.as_ref().map(|f| f.as_str()), Some(FINGERPRINT));
+    assert_eq!(key.authentication_fingerprint.as_ref().map(|f| f.as_str()), Some(AUTH_FINGERPRINT));
 
     let again = state();
-    save_enrolment(again.path(), &key).unwrap();
+    let store = dirs(&again);
+    save_enrolment(&store, &store.exclusive().unwrap(), &key).unwrap();
     assert_eq!(get(again.path(), layout::ENROLLED_KEY), bytes.as_bytes());
 }
 
@@ -61,7 +68,7 @@ fn the_setup_step() {
             }),
         }
     );
-    assert!(!layout::is_set_up(dir.path()));
+    assert!(!crate::setup::is_set_up(&dirs(&dir)));
 
     // Setting the same address saves the file again, as it was.
     flow.set_address("ssh://git@example.com/you/store.git").unwrap();
@@ -89,35 +96,41 @@ fn a_setup_step_with_the_notice_an_earlier_paw_saved_in_words() {
 #[test]
 fn a_finished_setup() {
     let dir = state();
-    put(dir.path(), layout::SETUP, b"step=done\nident=0006:12345678\n");
-    std::fs::create_dir_all(layout::repo_dir(dir.path())).unwrap();
+    let bytes = format!(
+        "step=done\nident=0006:12345678\nssh_public_key={SSH_KEY}\ndecryption_fingerprint={FINGERPRINT}\n\
+         authentication_touch=cached\ndecryption_touch=each-use\naddress=ssh://git@example.com/you/store.git\n\
+         opened=web/example.com\n"
+    );
+    put(dir.path(), layout::SETUP, bytes.as_bytes());
+    std::fs::create_dir_all(layout::repo_dir(dir.path()).join(".git")).unwrap();
     put(&layout::repo_dir(dir.path()), ".gpg-id", b"AAAA1111\n");
-    assert!(layout::is_set_up(dir.path()));
+    assert!(crate::setup::is_set_up(&dirs(&dir)));
 }
 
 #[test]
 fn the_remote() {
     let dir = state();
     put(dir.path(), layout::REMOTE, b"ssh://git@example.com/you/store.git\n");
-    let address = crate::sync::address::saved_address(dir.path()).unwrap();
+    let address = crate::sync::address::saved_address(&dirs(&dir)).unwrap();
     assert_eq!(address.display(), "ssh://git@example.com/you/store.git");
 }
 
 #[test]
 fn the_github_link() {
     use crate::github::refresh::GitHubLink;
-    let bytes = b"repository=you/store\nid=42\nssh=git@github.com:you/store.git\n";
+    // Written before with the repository's `id`, which is no longer kept.
+    let older = b"repository=you/store\nid=42\nssh=git@github.com:you/store.git\n";
+    let bytes = b"repository=you/store\nssh=git@github.com:you/store.git\n";
     let dir = state();
-    put(dir.path(), layout::GITHUB_LINK, bytes);
-    let link = GitHubLink::load(dir.path()).unwrap();
-    assert_eq!(
-        link,
-        GitHubLink { full_name: "you/store".into(), id: 42, ssh_address: "git@github.com:you/store.git".into() }
-    );
+    put(dir.path(), layout::GITHUB_LINK, older);
+    let link = GitHubLink::load(&dirs(&dir)).unwrap();
+    assert_eq!(link, GitHubLink { full_name: "you/store".into(), ssh_address: "git@github.com:you/store.git".into() });
 
     let again = state();
-    link.save(again.path()).unwrap();
+    let store = dirs(&again);
+    link.save(&store, &store.exclusive().unwrap()).unwrap();
     assert_eq!(get(again.path(), layout::GITHUB_LINK), bytes);
+    assert_eq!(GitHubLink::load(&store), Some(link));
 }
 
 #[test]
@@ -126,11 +139,12 @@ fn the_known_hosts() {
     let bytes = format!("git.example.com 22 {SSH_KEY}\n");
     let dir = state();
     put(dir.path(), layout::KNOWN_HOSTS, bytes.as_bytes());
-    let hosts = KnownHosts::of(dir.path());
+    let hosts = KnownHosts::of(&dirs(&dir));
     assert!(hosts.lookup("git.example.com", 22).unwrap().is_some());
 
     let again = state();
-    KnownHosts::of(again.path()).add("git.example.com", 22, SSH_KEY).unwrap();
+    let store = dirs(&again);
+    KnownHosts::of(&store).add(&store.exclusive().unwrap(), "git.example.com", 22, SSH_KEY).unwrap();
     assert_eq!(get(again.path(), layout::KNOWN_HOSTS), bytes.as_bytes());
 }
 
@@ -154,21 +168,21 @@ fn pinned_recipients(keys: &str) -> String {
     )
 }
 
-fn store_with_recipients(bytes: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+fn store_with_recipients(bytes: &str) -> (tempfile::TempDir, crate::lock::StoreDirs) {
     let dir = state();
     put(dir.path(), layout::RECIPIENTS, bytes.as_bytes());
-    let repo = layout::repo_dir(dir.path());
-    std::fs::create_dir_all(&repo).unwrap();
-    put(&repo, ".gpg-id", b"AAAA1111\n");
-    (dir, repo)
+    let store = crate::lock::StoreDirs::new(dir.path());
+    std::fs::create_dir_all(store.repo_dir()).unwrap();
+    put(store.repo_dir(), ".gpg-id", b"AAAA1111\n");
+    (dir, store)
 }
 
 #[test]
 fn the_pinned_recipients() {
     let bytes = pinned_recipients(CARD_KEY_LINE);
-    let (dir, repo) = store_with_recipients(&bytes);
-    let mut keyring = crate::write::Keyring::open(dir.path()).unwrap();
-    let folder = keyring.folder_recipients(&repo, "").unwrap();
+    let (dir, store) = store_with_recipients(&bytes);
+    let mut keyring = crate::write::Keyring::open(&store).unwrap();
+    let folder = keyring.folder_recipients(&store.shared().unwrap(), "").unwrap();
     assert!(folder.confirmed);
     assert!(!folder.changed);
     assert!(folder.writable);
@@ -176,7 +190,7 @@ fn the_pinned_recipients() {
     assert_eq!(folder.lines[0].status, crate::write::LineStatus::Ready { fingerprint: CARD_KEY.into(), bound: true });
 
     // Pinning the card's key again saves the file again, as it was.
-    let held = keyring.lock().exclusive().unwrap();
+    let held = store.exclusive().unwrap();
     let key = keyring.keys()[0].key.clone();
     keyring.pin_card_key(&held, &key).unwrap();
     assert_eq!(get(dir.path(), layout::RECIPIENTS), bytes.as_bytes());
@@ -190,20 +204,20 @@ fn pinned_recipients_with_a_key_from_a_certificate_still_read() {
         FEDCBA9876543210FEDCBA9876543210FEDCBA98 1800000000 FEDCBA9876543210FEDCBA9876543210FEDCBA98 \
         team@example.com AAAA\nsub 0123456789ABCDEF0123456789ABCDEF01234567 \
         1111222233334444555566667777888899990000 cmV2b2tlZA==\n";
-    let (dir, repo) = store_with_recipients(&pinned_recipients(&format!("{CARD_KEY_LINE}{certificate}")));
-    let keyring = crate::write::Keyring::open(dir.path()).unwrap();
+    let (_dir, store) = store_with_recipients(&pinned_recipients(&format!("{CARD_KEY_LINE}{certificate}")));
+    let keyring = crate::write::Keyring::open(&store).unwrap();
     assert_eq!(keyring.keys().iter().map(|k| k.fingerprint.as_str()).collect::<Vec<_>>(), [CARD_KEY]);
-    assert!(keyring.folder_recipients(&repo, "").unwrap().writable);
+    assert!(keyring.folder_recipients(&store.shared().unwrap(), "").unwrap().writable);
 }
 
 #[test]
 fn the_site_pairings() {
-    use crate::store::pairings::{Pairing, PairingFile};
+    use crate::store::pairings::{Pairing, SitePairings};
     let bytes = br#"{"version":1,"pairings":[{"entry":"bank","sites":["bank.com"]}]}"#;
     let dir = state();
     put(dir.path(), layout::SITE_PAIRINGS, bytes);
-    let file = PairingFile::new(dir.path());
-    assert_eq!(file.load(), [Pairing { entry: "bank".into(), sites: vec!["bank.com".into()] }]);
+    let file = SitePairings::new(dir.path());
+    assert_eq!(file.pairings(), [Pairing { entry: "bank".into(), sites: vec!["bank.com".into()] }]);
 
     file.record("bank", "bank.com", None).unwrap();
     assert_eq!(get(dir.path(), layout::SITE_PAIRINGS), bytes);
@@ -211,11 +225,11 @@ fn the_site_pairings() {
 
 #[test]
 fn the_one_time_code_list() {
-    use crate::store::codes::CodeFile;
+    use crate::store::codes::OneTimeCodeEntries;
     let dir = state();
     put(dir.path(), layout::ONE_TIME_CODES_ON, b"");
     put(dir.path(), layout::ONE_TIME_CODES, br#"{"version":1,"entries":["web/github.com"]}"#);
-    let file = CodeFile::new(dir.path());
+    let file = OneTimeCodeEntries::new(dir.path());
     assert!(file.enabled());
     assert_eq!(file.load(), ["web/github.com"]);
 
@@ -227,7 +241,7 @@ fn the_one_time_code_list() {
 fn the_key_log() {
     let dir = state();
     put(dir.path(), &format!("{}fill", layout::KEY_LOG_PREFIX), b"1000\tkey plugged in\n");
-    let lines = crate::key::key_log(dir.path().to_string_lossy().into_owned(), 0);
+    let lines = crate::key::key_log(dir.path(), 0);
     assert_eq!(lines.len(), 1);
     assert_eq!((lines[0].at_ms, lines[0].process.as_str(), lines[0].text.as_str()), (1000, "fill", "key plugged in"));
 }

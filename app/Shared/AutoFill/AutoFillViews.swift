@@ -97,17 +97,7 @@ private struct AutoFillList: View {
 
     var body: some View {
         List {
-            if let notice = model.notice {
-                Section {
-                    ErrorRow(
-                        kind: .warning, problem: notice.problem, nextStep: notice.nextStep,
-                        actionTitle: notice.keyEntry == nil ? nil : "Use your key",
-                        actionNeedsKey: true,
-                        action: {
-                            if let entry = notice.keyEntry { model.openWithKey(entry) }
-                        })
-                }
-            }
+            NoticeSection(notice: model.notice) { model.openWithKey($0) }
             if model.isSearching {
                 searchSection
             } else {
@@ -147,16 +137,20 @@ private struct AutoFillList: View {
                         row(entry)
                     }
                 } header: {
-                    PawSectionHeader(model.site.map { "For \($0)" } ?? "Suggested")
-                        .accessibilityIdentifier("autofill-site-section")
+                    siteHeader
                 }
             }
             maybeSection(model.listedMaybe.map { MaybeRow(entry: $0) })
         }
     }
 
+    private var siteHeader: some View {
+        PawSectionHeader(model.site.map { "For \($0)" } ?? "Suggested")
+            .accessibilityIdentifier("autofill-site-section")
+    }
+
     private var emptyLine: String {
-        model.site == nil ? "paw can't tell which site this is." : model.kind.noneForSite
+        model.site == nil ? AutoFillWords.unknownSite : model.kind.noneForSite
     }
 
     /// Named like the site, never filled on it: apart, below the site's
@@ -192,12 +186,11 @@ private struct AutoFillList: View {
                 Section {
                     ForEach(ours, id: \.entry.path, content: hitRow)
                 } header: {
-                    PawSectionHeader(model.site.map { "For \($0)" } ?? "Suggested")
-                        .accessibilityIdentifier("autofill-site-section")
+                    siteHeader
                 }
             }
             maybeSection(maybe.map {
-                MaybeRow(entry: $0.entry, names: $0.nameRanges.map(Self.range), folders: $0.folderRanges.map(Self.range))
+                MaybeRow(entry: $0.entry, names: $0.nameRanges.map(\.nsRange), folders: $0.folderRanges.map(\.nsRange))
             })
             if !others.isEmpty {
                 Section {
@@ -212,8 +205,8 @@ private struct AutoFillList: View {
 
     private func hitRow(_ hit: SearchHit) -> some View {
         row(hit.entry,
-            nameHighlights: hit.nameRanges.map(Self.range),
-            folderHighlights: hit.folderRanges.map(Self.range))
+            nameHighlights: hit.nameRanges.map(\.nsRange),
+            folderHighlights: hit.folderRanges.map(\.nsRange))
     }
 
     private func row(_ entry: EntryRef, nameHighlights: [NSRange] = [], folderHighlights: [NSRange] = []) -> some View {
@@ -221,7 +214,7 @@ private struct AutoFillList: View {
             name: entry.name,
             subtitle: entry.folder,
             symbol: EntryGlyph.symbol(for: entry.name),
-            tint: FolderTint(folder: entry.folder.split(separator: "/").first.map(String.init)),
+            tint: FolderTint(folder: entry.topFolder),
             access: model.opensWithKey(entry) ? .needsKey : .faceID,
             nameHighlights: nameHighlights,
             subtitleHighlights: folderHighlights,
@@ -230,10 +223,6 @@ private struct AutoFillList: View {
             model.pick(entry)
         }
         .pawListRow()
-    }
-
-    private static func range(_ range: HighlightRange) -> NSRange {
-        NSRange(location: Int(range.start), length: Int(range.len))
     }
 }
 
@@ -279,7 +268,7 @@ private struct AutoFillConfirm: View {
     private var line: String {
         switch reason {
         case .otherSite:
-            model.site == nil ? "paw can't tell which site this is." : "This \(model.kind.thing) isn't saved for this site."
+            model.site == nil ? AutoFillWords.unknownSite : "This \(model.kind.thing) isn't saved for this site."
         case .firstTime:
             "First time on this site. Check the address is right."
         case .lookalike(_, let known):
@@ -311,8 +300,7 @@ private struct AutoFillConfirm: View {
         case .neutral: ""
         case .warning, .danger: "Warning: "
         }
-        let ends = headline.last.map { ".?!".contains($0) } ?? true
-        return prefix + (ends ? headline : headline + ".") + (line.isEmpty ? "" : " " + line)
+        return prefix + spokenSentences(headline, line)
     }
 
     var body: some View {
@@ -412,7 +400,7 @@ private struct AutoFillKeySheet: View {
         KeyTaskSheet(
             driver: model.keyTask,
             purpose: model.keyEntry.map(model.purpose) ?? "",
-            note: model.keepsCopies ? Device.words(FaceIdWords.afterKey("fills")) : nil,
+            note: model.keepsCopies ? FaceIdWords.afterKey("fills") : nil,
             onCancel: { model.cancelKey() })
             .background(PawColor.surface.ignoresSafeArea())
     }

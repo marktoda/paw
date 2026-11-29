@@ -36,7 +36,6 @@ struct HomeScreen: View {
                 settingsButton
             }
         }
-        .onAppear { model.refreshCopies() }
     }
 
     private var sidebar: some View {
@@ -56,7 +55,6 @@ struct HomeScreen: View {
                     settingsButton
                 }
             }
-            .onAppear { model.refreshCopies() }
     }
 
     private var settingsButton: some View {
@@ -98,8 +96,8 @@ struct HomeScreen: View {
             }
             UnpushedSection(model: model)
             SyncSummarySection(model: model)
-            NoticeSection(model: model)
-            if let problem = model.copiesProblem {
+            NoticeSection(notice: model.notice) { model.openWithKey($0) }
+            if let problem = model.copies.problem {
                 Section {
                     ErrorRow(
                         kind: .warning, problem: problem,
@@ -107,9 +105,9 @@ struct HomeScreen: View {
                         .pawListRow()
                 }
             }
-            if !model.liveCopies.isEmpty {
+            if !model.copies.list.isEmpty {
                 Section {
-                    ForEach(model.liveCopies, id: \.entry) { copy in
+                    ForEach(model.copies.list, id: \.entry) { copy in
                         let entry = EntryRef(path: copy.entry)
                         EntryRowFor(
                             model: model, entry: entry,
@@ -151,7 +149,7 @@ struct HomeScreen: View {
                         EntryRowFor(model: model, entry: entry, subtitle: "")
                     }
                 } header: {
-                    PawSectionHeader("Not in a folder")
+                    PawSectionHeader(FolderWords.top)
                 }
             }
             if model.storeSession.live.entryCount == 0 {
@@ -181,7 +179,7 @@ struct EntryRowFor: View {
         let access = model.rowAccess(entry.path)
         EntryRow(
             name: entry.name,
-            subtitle: access == .anotherKey ? "Encrypted for another key" : subtitle,
+            subtitle: access == .anotherKey ? AnotherKeyScreen.headline : subtitle,
             symbol: EntryGlyph.symbol(for: entry.name),
             tint: FolderTint(folder: entry.topFolder),
             access: access,
@@ -193,28 +191,6 @@ struct EntryRowFor: View {
         }
         .pawListRow()
         .splitSelected(model.splitShownPath == entry.path)
-    }
-}
-
-/// A Face ID or key problem from the last tap, said where it happened.
-struct NoticeSection: View {
-    let model: AppModel
-
-    var body: some View {
-        if let notice = model.notice {
-            Section {
-                ErrorRow(
-                    kind: .warning, problem: notice.problem, nextStep: notice.nextStep,
-                    actionTitle: notice.keyEntry == nil ? nil : "Use your key",
-                    actionNeedsKey: true
-                ) {
-                    if let entry = notice.keyEntry {
-                        model.openWithKey(entry)
-                    }
-                }
-                .pawListRow()
-            }
-        }
     }
 }
 
@@ -232,7 +208,7 @@ struct SearchResults: View {
                 message: "Search reads names, not what's inside.")
         } else {
             List {
-                NoticeSection(model: model)
+                NoticeSection(notice: model.notice) { model.openWithKey($0) }
                 Section {
                     ForEach(hits, id: \.entry.path) { hit in
                         EntryRowFor(
@@ -247,11 +223,5 @@ struct SearchResults: View {
             }
             .listStyle(.insetGrouped)
         }
-    }
-}
-
-extension HighlightRange {
-    var nsRange: NSRange {
-        NSRange(location: Int(start), length: Int(len))
     }
 }

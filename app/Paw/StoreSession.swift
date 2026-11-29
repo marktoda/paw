@@ -44,7 +44,6 @@ enum StoreChange {
     case synced(IntegrateReport?, replaced: Bool)
     /// A re-encrypt of held-back changes ended, however it ended.
     case reencrypted
-    case removed
 
     struct Renamed: Equatable {
         let from: String
@@ -55,7 +54,7 @@ enum StoreChange {
     var rewritesEntries: Bool {
         switch self {
         case .wrote, .synced, .reencrypted: true
-        case .recipientsAccepted, .removed: false
+        case .recipientsAccepted: false
         }
     }
 }
@@ -97,13 +96,15 @@ final class LiveStore {
     /// The top of the store, for Home.
     private(set) var home: FolderListing
     private(set) var entryCount: Int
+    let stateDir: String
     let repoDir: String
     let changed = Signal<StoreChanged>()
     let opened = Signal<EntryOpened>()
 
-    init(store: PassStore, repoDir: String) {
+    init(store: PassStore, stateDir: String) {
         self.store = store
-        self.repoDir = repoDir
+        self.stateDir = stateDir
+        repoDir = storeRepoDir(stateDir: stateDir)
         home = store.home()
         entryCount = Int(store.entryCount())
     }
@@ -122,7 +123,7 @@ final class LiveStore {
         var problem: Error?
         if change.rewritesEntries {
             do {
-                store = try PassStore(dir: repoDir)
+                store = try PassStore(stateDir: stateDir)
                 home = store.home()
                 entryCount = Int(store.entryCount())
             } catch {
@@ -148,11 +149,15 @@ final class StoreSession {
     /// What a session is built from. The set-up store and the simulator's
     /// fixture differ only in these.
     struct Parts {
-        let repoDir: String
+        /// Where the store keeps its state; the store itself is in its `repo/`.
+        let stateDir: String
         /// `nil` where Face ID copies cannot be kept.
         let copies: CopyCache?
         /// The copies' clock, the key port's and the clipboard's.
         let clock: Clock
+        /// The system's expiry of a copied password, where it isn't
+        /// `Clipboard.lifetime` (`Platform.pasteboardLifetime`).
+        let pasteboardLifetime: TimeInterval?
         let keyPort: KeyPort
         let keys: any KeyConnector
         /// The write side: `nil` where the store can't be written.
@@ -168,11 +173,10 @@ final class StoreSession {
         let writer: StoreWriter
         /// The queue, or why it could not be opened: then nothing syncs.
         let sync: Result<StoreSync, Error>
-        let stateDir: String
     }
 
     let live: LiveStore
-    let copies: CopyCache?
+    let copies: LiveCopies
     let clock: Clock
     let keyPort: KeyPort
     /// What paw put on the pasteboard, ended on `clock`.
@@ -195,18 +199,18 @@ final class StoreSession {
     let requests: Signal<ScreenRequest>
     private var backgroundWatch: NSObjectProtocol?
 
-    /// Opens the store in `parts.repoDir` and builds everything on it.
     init(_ parts: Parts) throws {
-        let store = try PassStore(dir: parts.repoDir)
-        let live = LiveStore(store: store, repoDir: parts.repoDir)
+        let store = try PassStore(stateDir: parts.stateDir)
+        let live = LiveStore(store: store, stateDir: parts.stateDir)
         self.live = live
-        copies = parts.copies
+        let copies = LiveCopies(parts.copies, live: live)
+        self.copies = copies
         clock = parts.clock
         keyPort = parts.keyPort
-        clipboard = Clipboard(clock: parts.clock)
+        clipboard = Clipboard(clock: parts.clock, systemLifetime: parts.pasteboardLifetime ?? Clipboard.lifetime)
         gitHub = parts.gitHub
         setUp = parts.setUp
-        stateDir = parts.writing?.stateDir
+        stateDir = parts.writing == nil ? nil : parts.stateDir
         let reader = KeyReader(port: parts.keyPort, source: parts.keys)
         self.reader = reader
         let keyTasks = KeyTaskDrivers(reader: reader)
@@ -217,7 +221,7 @@ final class StoreSession {
         switch parts.writing?.sync {
         case .success(let sync)?:
             syncing = SyncModel(
-                sync: sync, live: live, requests: requests, keyTasks: keyTasks, copies: parts.copies,
+                sync: sync, live: live, requests: requests, keyTasks: keyTasks, copies: copies,
                 gitHub: parts.gitHub)
             syncProblem = nil
         case .failure(let error)?:
@@ -230,11 +234,10 @@ final class StoreSession {
         self.syncing = syncing
         edits = parts.writing.map { writing in
             StoreEdits(
-                writer: writing.writer, queue: syncing?.queue, live: live, copies: parts.copies, requests: requests)
+                writer: writing.writer, queue: syncing?.queue, live: live, copies: copies, requests: requests)
         }
         autoFill = parts.autoFill
         autoFill?.follow(live)
-        // A session already open (setup's) is kept, with the PIN it holds.
         reader.watch()
         // A background check that ends while paw is on screen; one that
         // ends in the background waits for the next `cameForward`.
@@ -280,7 +283,6 @@ final class KeyTaskDrivers {
         return driver
     }
 
-    /// One of their key sheets is up.
     var sheetShown: Bool {
         made.contains { $0.driver?.isShown == true }
     }

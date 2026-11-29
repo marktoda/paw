@@ -7,13 +7,11 @@
 //! the address (never repeated back), and git's other transports
 //! (`file://`, `ext::`, `git://`).
 
-use std::path::Path;
-
 use super::hosts::{GITHUB_SSH, is_github};
 use crate::PawError;
+use crate::lock::{Exclusive, StoreDirs};
 use crate::remote::PortFallback;
 
-/// Where a store lives, parsed.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct StoreAddress {
     pub user: String,
@@ -24,7 +22,6 @@ pub struct StoreAddress {
     pub path: String,
 }
 
-/// The result of reading what the person typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedAddress {
     pub address: StoreAddress,
@@ -129,7 +126,7 @@ fn github_repo(name: &str) -> bool {
 
 /// The SSH address of the GitHub repository `owner/repo`, and the notice
 /// that says paw read it that way.
-fn github(owner: &str, repo: &str, notice: fn(String) -> AddressNotice) -> Result<ParsedAddress, AddressProblem> {
+fn github(owner: &str, repo: &str, notice: impl FnOnce(String) -> AddressNotice) -> Result<ParsedAddress, AddressProblem> {
     let address = github_address(owner, repo).ok_or(AddressProblem::NotGit)?;
     let notice = notice(address.display());
     Ok(ParsedAddress { address, notice: Some(notice) })
@@ -164,8 +161,7 @@ fn github_short_form(text: &str) -> Result<Option<ParsedAddress>, AddressProblem
     match parts.as_slice() {
         [owner, repo] if !owner.contains('.') => {
             let typed = |address| AddressNotice::GitHubShortForm { owner: owner.to_string(), repo: repo.to_string(), address };
-            let address = github_address(owner, repo).ok_or(AddressProblem::NotGit)?;
-            Ok(Some(ParsedAddress { notice: Some(typed(address.display())), address }))
+            github(owner, repo, typed).map(Some)
         }
         [host, owner, repo] if ["github.com", "www.github.com"].contains(&host.to_ascii_lowercase().as_str()) => {
             github(owner, repo, |address| AddressNotice::GitHubWithoutUser { address }).map(Some)
@@ -320,9 +316,16 @@ fn from_web(text: &str) -> Result<ParsedAddress, AddressProblem> {
     github(owner, repo, |address| AddressNotice::GitHubWebAddress { address })
 }
 
-/// The store address a finished download saved in `state_dir`.
-pub fn saved_address(state_dir: &Path) -> Result<StoreAddress, PawError> {
-    let path = state_dir.join(crate::files::layout::REMOTE);
+/// Saves `address` as `store`'s, once its download succeeded: one line, as
+/// [`StoreAddress::display`] writes it.
+pub(crate) fn save_address(store: &StoreDirs, _held: &Exclusive, address: &StoreAddress) -> std::io::Result<()> {
+    let path = store.state_dir().join(crate::files::layout::REMOTE);
+    crate::files::write_atomic(&path, format!("{}\n", address.display()).as_bytes())
+}
+
+/// The store address a finished download of `store` saved.
+pub fn saved_address(store: &StoreDirs) -> Result<StoreAddress, PawError> {
+    let path = store.state_dir().join(crate::files::layout::REMOTE);
     let text = crate::files::read_bounded(&path, crate::files::MAX_FILE_BYTES)
         .and_then(|found| found.ok_or_else(|| std::io::ErrorKind::NotFound.into()))
         .and_then(|bytes| String::from_utf8(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e)))

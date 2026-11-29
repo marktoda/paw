@@ -5,12 +5,10 @@ import UIKit
 struct ColoursPage: View {
     private static let neutrals: [(String, Color)] = [
         ("bg", PawColor.bg), ("surface", PawColor.surface),
-        ("surfaceRaised", PawColor.surfaceRaised), ("fill", PawColor.fill),
-        ("separator", PawColor.separator), ("label", PawColor.label),
+        ("fill", PawColor.fill), ("label", PawColor.label),
         ("labelSecondary", PawColor.labelSecondary), ("labelTertiary", PawColor.labelTertiary),
         ("action", PawColor.action), ("onAction", PawColor.onAction),
         ("panel", PawColor.panel), ("onPanel", PawColor.onPanel),
-        ("onPanelSecondary", PawColor.onPanelSecondary),
     ]
     private static let gold: [(String, Color)] = [
         ("keyGold", PawColor.keyGold), ("keyGoldRim", PawColor.keyGoldRim),
@@ -39,7 +37,6 @@ struct ColoursPage: View {
                     .foregroundStyle(PawColor.labelSecondary)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("On panel").foregroundStyle(PawColor.onPanel)
-                    Text("Second line on panel").foregroundStyle(PawColor.onPanelSecondary)
                 }
                 .font(PawFont.subheadline)
                 .padding(PawMetrics.Spacing.m)
@@ -61,7 +58,7 @@ struct ColoursPage: View {
                         .frame(width: 36, height: 28)
                         .overlay {
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(PawColor.separator, lineWidth: 1)
+                                .strokeBorder(Color(uiColor: .separator), lineWidth: 1)
                         }
                     Text(name)
                         .font(PawFont.caption)
@@ -242,14 +239,6 @@ struct RowsPage: View {
                     .pawListRow()
             } header: {
                 PawSectionHeader("Recent, needs your key")
-            }
-            Section {
-                GallerySample.row(GallerySample.entries[5], match: "fast")
-                    .pawListRow()
-                GallerySample.row(GallerySample.entries[7], match: "fast")
-                    .pawListRow()
-            } header: {
-                PawSectionHeader("Search match for \u{201C}fast\u{201D}")
             }
             Section {
                 ForEach(GallerySample.folders, id: \.name) { folder in
@@ -443,23 +432,11 @@ struct StatusPage: View {
             GalleryGroup("Sync pill") {
                 SyncPill(status: .synced, text: "Synced 2 minutes ago")
                 SyncPill(status: .syncing, text: "Syncing")
-                SyncPill(status: .notPushed, text: "1 change not pushed")
                 SyncPill(status: .offline, text: "Offline, last checked 9:12 AM")
                 SyncPill(status: .failed, text: "Your git remote refused 1 change")
             }
             GalleryGroup("Not yet pushed", onCard: false) {
-                UnpushedBanner(
-                    reason: .waitingForKey,
-                    title: "1 change is only on this iPhone",
-                    detail: "Plug in your key to send it.")
-                UnpushedBanner(
-                    reason: .offline,
-                    title: "2 changes are only on this iPhone",
-                    detail: "You are offline. paw sends them when you are back online.")
-                UnpushedBanner(
-                    reason: .refused,
-                    title: "Your git remote refused 1 change",
-                    detail: "It is still saved on this iPhone. Check that your key may write to the repository.")
+                UnpushedBanner(title: "3 changes not sent", detail: "Saved on this iPhone.")
             }
             GalleryGroup("Face ID window", onCard: false) {
                 FaceIDWindowBar(text: "Opens with Face ID until 6:40 PM")
@@ -495,9 +472,6 @@ struct EmptyPage: View {
                 message: "Add your first password, or download the ones you already keep in pass.",
                 primary: EmptyState.Action(title: "Add a password", identifier: "empty-add") {
                     lastTapped = "Tapped Add a password"
-                },
-                secondary: EmptyState.Action(title: "Download your store", identifier: "empty-download") {
-                    lastTapped = "Tapped Download your store"
                 })
             Text(lastTapped)
                 .font(PawFont.footnote)

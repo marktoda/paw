@@ -14,15 +14,13 @@ struct GitHubChooseButton: View {
         Button("Choose from GitHub") {
             let picker = GitHubPicker(access: gitHub, purpose: .pick(chosen: { address in
                 self.picker = nil
-                model.addressText = address
-                model.addressProblem = nil
-                model.connectToHost()
+                model.use(address: address)
             }))
             self.picker = picker
             picker.begin()
         }
         .buttonStyle(.pawSecondary)
-        .disabled(model.working != nil)
+        .disabled(model.busy)
         .accessibilityIdentifier("address-github")
         .pawSheet(item: $picker) { picker in
             GitHubPickerSheet(picker: picker)
@@ -112,22 +110,18 @@ private struct GitHubCodeView: View {
     /// This device only, gone when the code expires. Not a secret, so not
     /// `Clipboard`, which clears on Lock now.
     private func copyCode() {
-        UIPasteboard.general.setItems(
-            [[UTType.utf8PlainText.identifier: code.userCode]],
-            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(TimeInterval(code.expiresIn))])
+        Clipboard.copyNotSecret(
+            code.userCode, localOnly: true, expiry: Date().addingTimeInterval(TimeInterval(code.expiresIn)))
     }
 
-    static let gitHubDevicePage = "https://github.com/login/device"
+    private static let gitHubDevicePage = "https://github.com/login/device"
 
     /// The page to open: GitHub's own page carries the code (GitHub may
     /// ignore it); any other address opens exactly as the core gave it.
     static func pageURL(_ code: DeviceCode) -> URL? {
-        guard code.verificationUri == gitHubDevicePage else { return URL(string: code.verificationUri) }
-        var components = URLComponents()
-        components.scheme = "https"
-        components.host = "github.com"
-        components.path = "/login/device"
-        // Letters, digits and "-" as they are; anything else encoded.
+        guard code.verificationUri == gitHubDevicePage, var components = URLComponents(string: gitHubDevicePage) else {
+            return URL(string: code.verificationUri)
+        }
         let plain = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-")
         guard let value = code.userCode.addingPercentEncoding(withAllowedCharacters: plain) else { return nil }
         components.percentEncodedQueryItems = [URLQueryItem(name: "user_code", value: value)]
@@ -208,14 +202,14 @@ private struct GitHubCodeView: View {
     /// simulated GitHub's own address would mean nothing in a picture.
     static func shown(_ uri: String) -> String {
         #if DEBUG && targetEnvironment(simulator)
-        return "github.com/login/device"
+        var text = gitHubDevicePage
         #else
         var text = uri
+        #endif
         for scheme in ["https://", "http://"] where text.hasPrefix(scheme) {
             text.removeFirst(scheme.count)
         }
         return text
-        #endif
     }
 }
 

@@ -10,6 +10,7 @@
 
 mod run;
 mod start;
+mod store_sync;
 pub(crate) mod workflows;
 
 use std::sync::Arc;
@@ -25,8 +26,10 @@ use crate::sync::operation::SyncReport;
 use crate::write::held_back::ReencryptReport;
 
 pub use run::KeyTask;
+pub use store_sync::StoreSync;
 
-/// What a task is for. The sheet's title comes from this.
+/// What a task is for: the key log names it, and setup's key check says
+/// which entry it opens.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum KeyPurpose {
     OpenEntry { entry: String },
@@ -37,9 +40,9 @@ pub enum KeyPurpose {
     /// Key diagnostics: one signature nobody is meant to touch for, to see
     /// what the key answers when a touch times out.
     CheckTouchTimeout,
-    /// Opens `count` held-back changes, one touch each, to encrypt them
-    /// again for their folder's new list.
-    Reencrypt { count: u32 },
+    /// Opens held-back changes, one touch each, to encrypt them again for
+    /// their folder's new list.
+    Reencrypt,
 }
 
 /// Why a git login is being signed.
@@ -47,7 +50,7 @@ pub enum KeyPurpose {
 pub enum LoginPurpose {
     Clone,
     Fetch,
-    Push { count: u32 },
+    Push,
 }
 
 #[derive(Clone, uniffi::Enum)]
@@ -109,7 +112,6 @@ impl From<Halt> for TaskFailure {
     fn from(halt: Halt) -> Self {
         match halt {
             Halt::Fail(error) => Self::Key(error),
-            Halt::AskPin(_) => Self::Key(KeyError::Internal { detail: "the PIN was needed where it cannot be asked".into() }),
             Halt::Cancelled => Self::Cancelled,
         }
     }
@@ -148,10 +150,10 @@ pub enum KeyTaskState {
     /// No key is connected. The task goes on by itself once one is.
     PlugIn,
     /// Ask for the PIN. `tries_left` is what the key says remain.
-    /// `forgot_after_background` adds "paw forgot your PIN after 15
-    /// minutes away." `last_error` is why the PIN is asked again (a wrong
-    /// PIN, a PIN that was not 6 to 127 characters, or a held PIN the key
-    /// no longer accepts).
+    /// `forgot_after_background`: paw forgot the PIN after
+    /// [`crate::key::PIN_BACKGROUND_LIMIT`] away. `last_error` is why the
+    /// PIN is asked again (a wrong PIN, one of a length no card takes, or a
+    /// held PIN the key no longer accepts).
     Pin { tries_left: u8, forgot_after_background: bool, last_error: Option<KeyError> },
     /// The key is finishing something else (an earlier command, perhaps a
     /// cancelled one still waiting for its touch). This task is queued.
@@ -171,6 +173,13 @@ pub enum KeyTaskState {
 }
 
 impl KeyTaskState {
+    pub(crate) fn pin(prompt: crate::key::PinPrompt, last_error: Option<KeyError>) -> Self {
+        Self::Pin { tries_left: prompt.tries_left, forgot_after_background: prompt.forgot_after_background, last_error }
+    }
+}
+
+#[uniffi::export]
+impl KeyTaskState {
     /// Done, failed or cancelled: nothing changes it any more.
     pub fn is_final(&self) -> bool {
         match self {
@@ -180,7 +189,9 @@ impl KeyTaskState {
             Self::PlugIn | Self::Pin { .. } | Self::Busy | Self::Touch | Self::Working { .. } => false,
         }
     }
+}
 
+impl KeyTaskState {
     fn ended(result: Result<KeyOutcome, TaskFailure>) -> Self {
         match result {
             Ok(outcome) => Self::Done { outcome },

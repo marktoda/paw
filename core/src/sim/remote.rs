@@ -446,12 +446,6 @@ impl SimRemote {
             .map(|key| key.fingerprint(HashAlg::Sha256).to_string())
             .unwrap_or_default()
     }
-
-    pub fn authorise(&self, line: String) -> Result<(), PawError> {
-        let key = PublicKey::from_openssh(line.trim()).map_err(|e| failed("read the key", e))?;
-        locked(&self.shared.authorised).push(key);
-        Ok(())
-    }
 }
 
 impl Drop for SimRemote {
@@ -565,7 +559,6 @@ impl server::Handler for Connection {
 
 enum Ended {
     Done,
-    /// The connection was dropped on purpose.
     Dropped,
 }
 
@@ -672,7 +665,6 @@ async fn send(out: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> Result<(), S
     out.flush().await.map_err(|e| e.to_string())
 }
 
-/// The branches as (commit, name), and the branch `HEAD` names.
 pub(crate) type Branches = (Vec<(Oid, String)>, Option<String>);
 
 /// The branches, as (commit, name), sorted by name; and where `HEAD` points
@@ -719,6 +711,14 @@ pub(crate) fn advertisement(refs: &[(Oid, String)], head: Option<&str>, capabili
     }
     out.extend_from_slice(FLUSH);
     out
+}
+
+/// The commit a `want <id> [capabilities]` line asks for, or the line's
+/// `have <id>`, by `word`.
+pub(crate) fn negotiation_oid(line: &str, word: &str) -> Result<Oid, String> {
+    let rest = line.strip_prefix(word).and_then(|rest| rest.strip_prefix(' '));
+    let rest = rest.ok_or_else(|| format!("unsupported request: {line}"))?;
+    parse_oid(rest.split(' ').next().unwrap_or_default())
 }
 
 pub(crate) fn parse_oid(text: &str) -> Result<Oid, String> {
@@ -768,11 +768,7 @@ async fn upload_pack(
             None => return Ok(Ended::Done),
             Some(Pkt::Flush) => break,
             Some(Pkt::Line(line)) => {
-                let line = String::from_utf8_lossy(&line);
-                let Some(rest) = line.trim_end().strip_prefix("want ") else {
-                    return Err(format!("unsupported request: {}", line.trim_end()));
-                };
-                let id = parse_oid(rest.split(' ').next().unwrap_or_default())?;
+                let id = negotiation_oid(String::from_utf8_lossy(&line).trim_end(), "want")?;
                 if !refs.iter().any(|(tip, _)| *tip == id) {
                     return Err(format!("not our ref {id}"));
                 }
@@ -796,11 +792,9 @@ async fn upload_pack(
                 let line = line.trim_end();
                 if line == "done" {
                     true
-                } else if let Some(id) = line.strip_prefix("have ") {
-                    haves.push(parse_oid(id)?);
-                    continue;
                 } else {
-                    return Err(format!("unsupported request: {line}"));
+                    haves.push(negotiation_oid(line, "have")?);
+                    continue;
                 }
             }
         };
@@ -1026,61 +1020,71 @@ async fn receive_pack(shared: &Shared, input: &mut Input, out: &mut (impl AsyncW
 /// test support, not how the app syncs (it runs whole syncs as key tasks,
 /// `StoreSync.send_with_key`). Not in device builds.
 pub mod steps {
-    use std::path::Path;
-
-    use crate::lock::{FETCH_WAIT, StoreLock};
+    use crate::lock::StoreDirs;
+    use crate::files::refs;
     use crate::key::SshSigner;
     use crate::sync::operation::{self, SyncReport};
-    use crate::files::refs;
-    use crate::sync::{self, Cloned, Connection, Remote, SyncError, git_err};
+    use crate::fault::Fault;
+    use crate::sync::{self, Cloned, Connection, OpenStore, Remote, SyncError, git_err};
+    use crate::write::{Author, TreeEdit, commit_edits};
 
-    /// Clones the remote's default branch into `dir`, which must be empty
-    /// or not exist yet, as setup's download does.
-    pub fn clone(connection: &Connection, remote: &Remote, dir: &Path) -> Result<Cloned, SyncError> {
-        Ok(sync::clone_with_transfer(connection, remote, dir, None)?)
+    /// Clones the remote's default branch into the store's repository,
+    /// which must be empty or not exist yet, as setup's download does.
+    pub fn clone(connection: &Connection, remote: &Remote, store: &StoreDirs) -> Result<Cloned, SyncError> {
+        Ok(sync::clone_with_transfer(connection, remote, store, None)?)
     }
 
     /// Updates `origin/*` from the remote and returns the new tip of the
     /// current branch's remote counterpart. The working copy is not changed.
-    pub fn fetch(connection: &Connection, dir: &Path) -> Result<String, SyncError> {
-        let store = StoreLock::for_repo(dir);
-        let repo = sync::guard::open(dir)?;
-        let (_, _held) = sync::fetch_branches(connection, &store, &repo, None)?;
-        let (_, short) = sync::current_branch(&repo)?;
-        Ok(repo.refname_to_id(&refs::remote_tracking(&short)).map(|id| id.to_string()).map_err(git_err)?)
+    pub fn fetch(connection: &Connection, store: &StoreDirs) -> Result<String, SyncError> {
+        let store = OpenStore::open(store)?;
+        let (_, _held) = sync::fetch_branches(connection, &store, None)?;
+        let (_, short) = sync::current_branch(&store.repo)?;
+        Ok(store.repo.refname_to_id(&refs::remote_tracking(&short)).map(|id| id.to_string()).map_err(git_err)?)
+    }
+
+    /// Commits `contents` as the file `path` (relative to the store, `/`
+    /// separated) on the current branch, and nothing else, as a save does
+    /// once it has encrypted the entry.
+    pub fn commit(store: &StoreDirs, path: &str, contents: &[u8], message: &str, author: &Author) -> Result<String, Fault> {
+        let held = store.exclusive()?;
+        commit_edits(&held, &OpenStore::open(store)?, &[TreeEdit::Write { path, contents }], message, author)
+    }
+
+    /// Integrates `origin/<branch>` into the current branch, as every
+    /// sync does after its fetch.
+    pub fn integrate(store: &StoreDirs) -> Result<sync::Integration, SyncError> {
+        let held = store.exclusive()?;
+        let store = OpenStore::open(store)?;
+        sync::integrate::apply(&held, &store, sync::integrate::plan(&held, &store)?)
     }
 
     /// Pushes the current branch to the branch of the same name, as a
     /// fast-forward only, as a send does.
-    pub fn push(connection: &Connection, dir: &Path) -> Result<(), sync::PushError> {
-        push_recording_within(connection, dir, crate::lock::RECORD_WAIT)
+    pub fn push(connection: &Connection, store: &StoreDirs) -> Result<(), sync::PushError> {
+        push_recording_within(connection, store, crate::lock::RECORD_WAIT)
     }
 
     /// [`push`], waiting at most `record_wait` to record a push that landed.
     pub fn push_recording_within(
         connection: &Connection,
-        dir: &Path,
+        store: &StoreDirs,
         record_wait: std::time::Duration,
     ) -> Result<(), sync::PushError> {
-        let store = StoreLock::for_repo(dir);
-        let pushing = store.pushing(FETCH_WAIT)?;
-        let repo = sync::guard::open(dir)?;
-        let held = store.exclusive()?;
-        let (branch, _) = sync::current_branch(&repo)?;
-        let tip = repo.refname_to_id(&branch).map_err(git_err)?;
-        sync::push_tip(connection, &store, &repo, &branch, tip, held, &pushing, record_wait)
+        let pushing = store.lock().pushing(crate::lock::SEND_WAIT)?;
+        let store = OpenStore::open(store)?;
+        let held = store.dirs.exclusive()?;
+        sync::push_tip(connection, &store, held, &pushing, record_wait)
     }
 
-    /// A whole sync of the store at `dir` (state in `state_dir`) on one
-    /// login, as `StoreSync`'s key tasks run it: a send if `send`, else a
-    /// refresh.
+    /// A whole sync of `store` on one login, as `StoreSync`'s key tasks run
+    /// it: a send if `send`, else a refresh.
     pub fn sync(
         remote: &Remote,
         signer: &dyn SshSigner,
-        dir: &Path,
-        state_dir: &Path,
+        store: &StoreDirs,
         send: bool,
     ) -> Result<SyncReport, crate::task::TaskFailure> {
-        operation::run_until(remote, signer, dir, &|| crate::write::held_back::holds_back(dir, state_dir), send, &|| false, None)
+        operation::run_until(remote, signer, store, crate::write::held_back::holds_back, send, &|| false, None)
     }
 }

@@ -39,12 +39,12 @@ final class SyncModel {
     let gitHub: GitHubAccess?
     /// Said in the key sheet when a check fell back to the key.
     private(set) var keyPathNote: String?
-    private(set) var backgroundRun: BackgroundRun?
+    private(set) var backgroundRun: BackgroundRun.Record?
 
     @ObservationIgnored private let live: LiveStore
     @ObservationIgnored private let requests: Signal<ScreenRequest>
     @ObservationIgnored private let keyPort: KeyPort
-    @ObservationIgnored private let copies: CopyCache?
+    @ObservationIgnored private let copies: LiveCopies
     /// The key task has had its touch: "Connecting" is over.
     @ObservationIgnored private var signedIn = false
     /// Where to go once the sheet has gone.
@@ -59,7 +59,7 @@ final class SyncModel {
     private let workQueue = DispatchQueue(label: "paw-sync", qos: .userInitiated)
 
     init(sync: StoreSync, live: LiveStore, requests: Signal<ScreenRequest>, keyTasks: KeyTaskDrivers,
-         copies: CopyCache?, gitHub: GitHubAccess?) {
+         copies: LiveCopies, gitHub: GitHubAccess?) {
         self.sync = sync
         queue = ChangeQueue(sync: sync, live: live)
         serverKeys = ServerKeysModel(sync: sync)
@@ -82,7 +82,7 @@ final class SyncModel {
         storeAddressHost(address: address)
     }
 
-    private var unpushed: Int {
+    var unpushed: Int {
         queue.unpushed.count
     }
 
@@ -98,7 +98,7 @@ final class SyncModel {
             return .working(workingText(running, unpushed: unpushed))
         }
         if replaced != nil || !refused.isEmpty {
-            return .paused("Sync paused \u{00B7} Review")
+            return .paused(SyncWords.paused)
         }
         if !heldBack.isEmpty {
             return .paused("\(changeCount(heldBack.count)) held back \u{00B7} Review")
@@ -112,7 +112,7 @@ final class SyncModel {
         if let lastChecked {
             return .upToDate(checked: lastChecked)
         }
-        return checksWithSignIn ? .notChecked : .needsKey
+        return checkNeedsKey ? .needsKey : .notChecked
     }
 
     private func workingText(_ kind: SyncKind, unpushed: Int) -> String {
@@ -143,6 +143,12 @@ final class SyncModel {
         unpushed > 0 && heldBack.isEmpty && replaced == nil && refused.isEmpty
     }
 
+    /// Whether "Re-encrypt" is offered: some held-back change can be
+    /// re-encrypted now.
+    var canReencrypt: Bool {
+        !heldBack.isEmpty && reencryptReady > 0
+    }
+
     private func recomputeLocal() {
         // A list that can't be read now keeps what was read last, never
         // "nothing": the core checks both again before it sends.
@@ -167,8 +173,6 @@ final class SyncModel {
         switch changed.change {
         case .synced(let report?, let replaced):
             summarise(report, origin: replaced ? .replaced : .sync, store: changed.store)
-        case .removed:
-            return
         case .wrote, .recipientsAccepted, .synced(nil, _), .reencrypted:
             break
         }
@@ -179,7 +183,7 @@ final class SyncModel {
     /// opens each held-back change with the key (a touch each) and encrypts
     /// it for its folder's new list. Only ever started by a tap.
     func startReencrypt() {
-        guard reencryptReady > 0 else { return }
+        guard canReencrypt else { return }
         start(.reencrypt)
     }
 
@@ -214,7 +218,7 @@ final class SyncModel {
         if keyTask.isShown {
             keyTask.cancel()
             if running != nil {
-                failure = SyncFailure.cancelled(during: keyKind, unpushed: unpushed)
+                failure = SyncFailure.cancelled(during: keyKind)
                 stoppedQuietly()
             }
         }
@@ -325,11 +329,28 @@ final class SyncModel {
         gitHub?.covers(address: address) ?? false
     }
 
+    /// Whether `check()` asks for the key, so its button carries the disc.
+    var checkNeedsKey: Bool {
+        !checksWithSignIn
+    }
+
+    /// Whether the step offered after `failure` asks for the key (the disc
+    /// on its button): Try again does, but for a check the sign-in makes;
+    /// Open Settings doesn't.
+    func actionNeedsKey(after failure: SyncFailure) -> Bool {
+        switch failure.step {
+        case .tryAgain?: failure.during != .refresh || checkNeedsKey
+        case .openSettings?, nil: false
+        }
+    }
+
+    /// Checks for changes: with the sign-in when it covers this store,
+    /// otherwise with the key.
     func check() {
-        if checksWithSignIn {
-            checkWithSignIn()
-        } else {
+        if checkNeedsKey {
             start(.refresh)
+        } else {
+            checkWithSignIn()
         }
     }
 
@@ -362,6 +383,8 @@ final class SyncModel {
                 return
             }
             if let error = error as? SyncError {
+                // It went to GitHub over HTTPS, whatever host the store's
+                // SSH address names (ssh.github.com, say).
                 failure = SyncFailure(error, during: .refresh, unpushed: unpushed, host: "github.com")
             } else {
                 failure = SyncFailure.signInCheckFailed(error, unpushed: unpushed)
@@ -381,17 +404,16 @@ final class SyncModel {
     /// it ended because their entry's text changed (the core finds them,
     /// off the main thread).
     private func summarise(_ report: IntegrateReport, origin: SyncSummary.Origin, store: PassStore) {
-        let copies = copies
+        let cache = copies.cache
+        let listed = copies.list.map(\.entry)
         workQueue.async { [weak self] in
             var summary = SyncSummary(origin: origin, report: report)
-            // A list that can't be read is said on Home from the same store
-            // change (`AppModel.copiesProblem`); an entry that can't be read
-            // is gone, and its copy with it, or the store is, which Home
-            // says too.
-            if let copies {
-                for copy in (try? copies.list()) ?? [] {
-                    if case .stale? = try? store.faceIdStatus(copies: copies, entry: copy.entry) {
-                        summary.endedCopies.append(copy.entry)
+            // An entry that can't be read is gone, and its copy with it, or
+            // the store is, which Home says.
+            if let cache {
+                for entry in listed {
+                    if case .stale? = try? store.faceIdStatus(copies: cache, entry: entry) {
+                        summary.endedCopies.append(entry)
                     }
                 }
             }
@@ -399,6 +421,8 @@ final class SyncModel {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    // Asking the core about a stale copy removes it.
+                    if !handoff.value.endedCopies.isEmpty { self.copies.reread() }
                     if !handoff.value.isEmpty || !handoff.value.endedCopies.isEmpty {
                         self.summary = handoff.value
                     }
@@ -449,7 +473,6 @@ final class SyncModel {
 }
 
 extension SyncModel {
-    /// Send, or check for changes, with the key.
     private func syncJob(_ kind: SyncKind,
                          _ begin: @escaping (KeyPort, KeyTaskListener) -> KeyTask) -> KeyJob<SyncError> {
         let port = keyPort
@@ -476,8 +499,6 @@ extension SyncModel {
         return job
     }
 
-    /// "Re-encrypt": no network. Each held-back change is opened with the
-    /// key (a touch each) and encrypted for its folder's new list.
     private func reencryptJob() -> KeyJob<SyncError> {
         let sync = sync
         let port = keyPort

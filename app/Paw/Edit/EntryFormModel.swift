@@ -8,6 +8,13 @@ import SwiftUI
 /// The typed text is dropped and the draft released when the sheet closes.
 @MainActor @Observable
 final class EntryFormModel {
+    /// A field of the form, as typing in it and the core's problems name it.
+    enum Field: Hashable {
+        case name, folder, username, password, website, notes, setupKey
+        /// The extra field in this row.
+        case extra(UUID)
+    }
+
     /// One of the other `key: value` lines.
     struct ExtraField: Identifiable {
         let id = UUID()
@@ -31,7 +38,10 @@ final class EntryFormModel {
     }
 
     let purpose: EntryFormPurpose
-    let isEditing: Bool
+    var isEditing: Bool {
+        if case .edit = purpose { return true }
+        return false
+    }
     /// "Rename or move" starts with the name field focused. Add does not,
     /// so the whole form shows before the keyboard covers half of it.
     var startsOnName: Bool {
@@ -65,6 +75,11 @@ final class EntryFormModel {
     /// The entry's one-time code goes when it is saved.
     private(set) var removingOneTimeCode = false
 
+    /// A setup key is typed: it replaces the code, Remove or not.
+    var typesSetupKey: Bool {
+        !setupKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// The generator's options. Length and the two switches are the ones
     /// offered; the rest stay as the core's default policy has them.
     var policy: PasswordPolicy = defaultPasswordPolicy()
@@ -75,7 +90,9 @@ final class EntryFormModel {
     /// The core's message for an extra field it would refuse, by row.
     private(set) var fieldProblems: [UUID: String] = [:]
     /// Fields typed in, so a message is not shown before anything was typed.
-    private(set) var touched: Set<String> = []
+    private(set) var touched: Set<Field> = []
+    /// What a refused save named: its messages show, typed in or not.
+    private var namedBySave: Set<DraftField> = []
     private(set) var recipients: Result<FolderRecipients, Error>?
     var saveProblem: EditProblem?
     var confirmingDiscard = false
@@ -92,7 +109,7 @@ final class EntryFormModel {
     @ObservationIgnored private var original = Original()
     /// Setters already called on the draft, so a value changed back is
     /// set back too.
-    @ObservationIgnored private var applied: Set<String> = []
+    @ObservationIgnored private var applied: Set<Field> = []
     @ObservationIgnored private var appliedFieldKeys: Set<String> = []
     /// The extra fields' keys as opened, lower-cased.
     @ObservationIgnored private var openedFieldKeys: Set<String> = []
@@ -102,7 +119,6 @@ final class EntryFormModel {
 
     init(adding folder: String, writer: StoreWriter, folders: [String], live: LiveStore) {
         purpose = .add(folder: folder)
-        isEditing = false
         hadOneTimeCode = false
         self.writer = writer
         self.folders = folders
@@ -120,13 +136,12 @@ final class EntryFormModel {
         editing session: OpenSession, focusName: Bool, writer: StoreWriter, folders: [String], live: LiveStore
     ) throws {
         purpose = .edit(sessionID: session.id, focusName: focusName)
-        isEditing = true
         hadOneTimeCode = session.view.hasOtp
         self.writer = writer
         self.folders = folders
         store = live.store
         let opened = session.entry
-        draft = try writer.editDraft(opened: opened, entry: session.ref.path)
+        draft = try writer.editDraft(opened: opened)
         original = Original(
             name: session.ref.name, folder: session.ref.folder,
             username: opened.username() ?? "", password: opened.password() ?? "",
@@ -157,8 +172,7 @@ final class EntryFormModel {
 
     // MARK: Typing
 
-    /// A binding that tells the draft about each change.
-    func binding(_ keyPath: ReferenceWritableKeyPath<EntryFormModel, String>, field: String) -> Binding<String> {
+    func binding(_ keyPath: ReferenceWritableKeyPath<EntryFormModel, String>, field: Field) -> Binding<String> {
         Binding(
             get: { self[keyPath: keyPath] },
             set: { value in
@@ -181,7 +195,7 @@ final class EntryFormModel {
                 } else {
                     self.extraFields[index].value = value
                 }
-                self.touched.insert("field-\(id)")
+                self.touched.insert(.extra(id))
                 self.changed()
             })
     }
@@ -205,13 +219,13 @@ final class EntryFormModel {
     func chooseFolder(_ folder: String) {
         self.folder = folder
         newFolder = nil
-        touched.insert("folder")
+        touched.insert(.folder)
         changed()
     }
 
     func chooseNewFolder() {
         newFolder = ""
-        touched.insert("folder")
+        touched.insert(.folder)
         changed()
     }
 
@@ -222,7 +236,6 @@ final class EntryFormModel {
 
     // MARK: The generator
 
-    /// The Generate button: a new password from the options, shown.
     func generate() {
         guard let draft else { return }
         do {
@@ -230,12 +243,12 @@ final class EntryFormModel {
             password = made
             generated = made
             showsPassword = true
-            touched.insert("password")
+            touched.insert(.password)
             changed()
         } catch let error as WriteError {
             saveProblem = editProblem(error, folder: effectiveFolder)
         } catch {
-            saveProblem = EditProblem(problem: "That password can't be generated", nextStep: describe(error))
+            saveProblem = .notGenerated(describe(error))
         }
     }
 
@@ -279,22 +292,21 @@ final class EntryFormModel {
 
     // MARK: State
 
-    /// Hands every change to the draft, then asks the core what is wrong.
     func changed() {
         guard let draft else { return }
         saveProblem = nil
         draft.setName(name: name)
         draft.setFolder(folder: effectiveFolder)
-        setIfChanged("username", username, original.username) { draft.setUsername(username: $0) }
-        setIfChanged("website", website, original.website) { draft.setUrl(url: $0) }
-        setIfChanged("notes", notes, original.notes) { draft.setNotes(notes: $0) }
+        setIfChanged(.username, username, original.username) { draft.setUsername(username: $0) }
+        setIfChanged(.website, website, original.website) { draft.setUrl(url: $0) }
+        setIfChanged(.notes, notes, original.notes) { draft.setNotes(notes: $0) }
         if password != generated {
-            setIfChanged("password", password, original.password) { draft.setPassword(password: $0) }
+            setIfChanged(.password, password, original.password) { draft.setPassword(password: $0) }
         }
         applyFields(to: draft)
-        // One slot in the draft, replaced each time: a key typed wins over
-        // Remove, and a blank one leaves the line as it was.
-        if removingOneTimeCode && setupKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        // One slot in the draft, replaced each time: a blank setup key
+        // leaves the line as it was.
+        if removingOneTimeCode && !typesSetupKey {
             draft.removeOneTimeCode()
         } else {
             draft.setOneTimeCode(setup: setupKey)
@@ -373,9 +385,9 @@ final class EntryFormModel {
         loadFolderOpenable()
     }
 
-    private func setIfChanged(_ key: String, _ value: String, _ original: String, _ set: (String) -> Void) {
-        if value != original || applied.contains(key) {
-            applied.insert(key)
+    private func setIfChanged(_ field: Field, _ value: String, _ original: String, _ set: (String) -> Void) {
+        if value != original || applied.contains(field) {
+            applied.insert(field)
             set(value)
         }
     }
@@ -410,9 +422,31 @@ final class EntryFormModel {
         key.trimmingCharacters(in: .whitespaces).lowercased()
     }
 
-    /// What the core says is wrong with `field`, shown under it once it was typed in.
     func problem(for field: DraftField) -> String? {
         problems.first { $0.field == field }?.message
+    }
+
+    /// What the core says is wrong with `field`, once it was typed in or a
+    /// refused save named it.
+    func shownProblem(_ field: Field) -> String? {
+        guard let named = draftField(field), touched.contains(field) || namedBySave.contains(named) else {
+            return nil
+        }
+        return problem(for: named)
+    }
+
+    /// How the core names `field`; `nil` for a row no longer there.
+    private func draftField(_ field: Field) -> DraftField? {
+        switch field {
+        case .name: return .name
+        case .folder: return .folder
+        case .username: return .username
+        case .password: return .password
+        case .website: return .url
+        case .notes: return .notes
+        case .setupKey: return .oneTimeCode
+        case .extra(let id): return extraFields.first { $0.id == id }.map { DraftField.field(key: $0.key) }
+        }
     }
 
     /// Something was typed or changed: Cancel then asks first.
@@ -425,14 +459,14 @@ final class EntryFormModel {
                     : field.originalKey != field.key || field.originalValue != field.value
             }
             || openedFieldKeys.count != extraFields.filter { $0.originalKey != nil }.count
-            || !setupKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || removingOneTimeCode
+            || typesSetupKey || removingOneTimeCode
     }
 
     /// Whether the folder can be saved in now; `nil` while not known or
     /// when it couldn't be told. Save waits for `true`.
     var folderWritable: Bool? {
         guard case .success(let recipients)? = recipients else { return nil }
-        return recipients.writable
+        return recipients.problem == nil
     }
 
     var canSave: Bool {
@@ -459,9 +493,9 @@ final class EntryFormModel {
         } catch let error as WriteError {
             if case .Invalid(let found) = error {
                 problems = found
-                found.forEach { touched.insert(Self.touchKey($0.field)) }
+                namedBySave.formUnion(found.map(\.field))
             } else if case .AlreadyExists = error {
-                touched.insert("name")
+                touched.insert(.name)
                 problems = [DraftProblem(field: .name, message: editProblem(error, folder: effectiveFolder).problem)]
             } else {
                 saveProblem = editProblem(error, folder: effectiveFolder)
@@ -472,23 +506,6 @@ final class EntryFormModel {
             saveProblem = EditProblem(problem: "Couldn't save this", nextStep: "Nothing was changed. \(describe(error))")
             return nil
         }
-    }
-
-    static func touchKey(_ field: DraftField) -> String {
-        switch field {
-        case .name: "name"
-        case .folder: "folder"
-        case .password: "password"
-        case .username: "username"
-        case .url: "website"
-        case .notes: "notes"
-        case .field(let key): "key-\(key)"
-        case .oneTimeCode: "setup-key"
-        }
-    }
-
-    func isTouched(_ key: String) -> Bool {
-        touched.contains(key)
     }
 
     /// The sheet is closing: drop the typed text and the draft, whose
@@ -507,12 +524,5 @@ final class EntryFormModel {
         draft = nil
         recipientsTask?.cancel()
         openableTask?.cancel()
-    }
-}
-
-extension RecipientLine {
-    var isReady: Bool {
-        if case .ready = status { return true }
-        return false
     }
 }

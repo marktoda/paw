@@ -7,10 +7,9 @@ struct InlineConfirmRow: View {
     let detail: String
     let confirmTitle: String
     let cancelTitle: String
-    /// `<identifier>-confirm` and `<identifier>-cancel` for the buttons.
+    /// `<identifier>-question` for the question, `<identifier>-confirm` and
+    /// `<identifier>-cancel` for the buttons.
     let identifier: String
-    /// The question's own identifier, where it isn't `<identifier>-question`.
-    var questionIdentifier: String? = nil
     let onConfirm: () -> Void
     let onCancel: () -> Void
 
@@ -29,7 +28,7 @@ struct InlineConfirmRow: View {
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier(questionIdentifier ?? "\(identifier)-question")
+            .accessibilityIdentifier("\(identifier)-question")
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: PawMetrics.Spacing.s) { buttons }
                 VStack(spacing: PawMetrics.Spacing.s) { buttons }
@@ -75,21 +74,10 @@ struct RecipientsFooter: View {
         case .failure(let error)?:
             ErrorRow(kind: .error, problem: "Can't tell who can open this folder", nextStep: describe(error))
         case .success(let recipients)?:
-            if !recipients.confirmed {
+            if let problem = recipients.problem?.words(folder: folder) {
                 ErrorRow(
-                    kind: .warning, problem: "paw hasn't confirmed who can open this store",
-                    nextStep: "Finish setting up the store, then save.")
-            } else if recipients.changed {
-                ErrorRow(
-                    kind: .warning,
-                    problem: whoCanOpenChanged(folder),
-                    nextStep: "Review the new list before saving here.",
-                    actionTitle: "Review", action: onReview)
-            } else if !recipients.lines.allSatisfy(\.isReady) {
-                ErrorRow(
-                    kind: .warning,
-                    problem: "Can't save in \(place)",
-                    nextStep: "It's also encrypted for a key paw doesn't have. Pick another folder.")
+                    kind: .warning, problem: problem.problem, nextStep: problem.nextStep,
+                    actionTitle: problem.offersReview ? "Review" : nil, action: onReview)
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: PawMetrics.Spacing.s) {
                     Image(systemName: "person.badge.key")
@@ -113,10 +101,6 @@ struct RecipientsFooter: View {
         }
     }
 
-    private var place: String {
-        folder.isEmpty ? "the top of your store" : folder
-    }
-
     /// "Encrypted for your key." or "Encrypted for your key and key 9A1C 03F2."
     static func sentence(_ lines: [RecipientLine]) -> String {
         let names = lines.map(\.spokenName)
@@ -124,24 +108,6 @@ struct RecipientsFooter: View {
         case 0: return "Encrypted for nobody yet."
         case 1: return "Encrypted for \(names[0])."
         default: return "Encrypted for \(names.dropLast().joined(separator: ", ")) and \(names[names.count - 1])."
-        }
-    }
-}
-
-extension RecipientLine {
-    /// "your key", or "key 9A1C 03F2" by the last 8 hex digits.
-    var spokenName: String {
-        switch status {
-        case .ready: return "your key"
-        default: return "key \(RecipientLineWords.ending(line))"
-        }
-    }
-
-    /// How this line is satisfied, in words.
-    var statusWords: String {
-        switch status {
-        case .ready: return "Your key"
-        case .missing: return "paw doesn't have this key"
         }
     }
 }
@@ -160,7 +126,7 @@ struct RecipientsReviewScreen: View {
     var body: some View {
         List {
             Section {
-                Text("The keys that can open \(place) changed. Passwords you save here will be encrypted for the new list.")
+                Text("The keys that can open \(recipientsPlace(folder)) changed. Passwords you save here will be encrypted for the new list.")
                     .font(PawFont.subheadline)
                     .foregroundStyle(PawColor.label)
                     .fixedSize(horizontal: false, vertical: true)
@@ -185,7 +151,7 @@ struct RecipientsReviewScreen: View {
                     ForEach(found.lines, id: \.line) { line in
                         lineRow(
                             Self.name(line.line, in: found),
-                            detail: Self.isYourKey(line) ? RecipientLineWords.grouped(line.line)
+                            detail: line.isReady ? RecipientLineWords.grouped(line.line)
                                 : "\(line.statusWords) \u{00B7} \(RecipientLineWords.grouped(line.line))")
                     }
                 } header: {
@@ -215,15 +181,15 @@ struct RecipientsReviewScreen: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("Who can open \(folder.isEmpty ? "your store" : folder)")
+        .navigationTitle("Who can open \(recipientsPlace(folder))")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            recipients = Result { try edits.writer.folderRecipients(folder: folder) }
+        .task {
+            // It takes the store's lock: off the main thread.
+            let writer = edits.writer, folder = folder
+            recipients = await Task.detached(priority: .userInitiated) {
+                Result { try writer.folderRecipients(folder: folder) }
+            }.value
         }
-    }
-
-    private var place: String {
-        folder.isEmpty ? "your store" : folder
     }
 
     private func lineRow(_ title: String, detail: String) -> some View {
@@ -244,13 +210,8 @@ struct RecipientsReviewScreen: View {
     /// The same name for a key in both lists: "Your key" for the plugged-in
     /// key's line wherever it appears, otherwise "Key 9A1C 03F2".
     private static func name(_ line: String, in found: FolderRecipients) -> String {
-        let yours = found.lines.contains { $0.line == line && isYourKey($0) }
+        let yours = found.lines.contains { $0.line == line && $0.isReady }
         return yours ? "Your key" : "Key \(RecipientLineWords.ending(line))"
-    }
-
-    private static func isYourKey(_ line: RecipientLine) -> Bool {
-        if case .ready = line.status { return true }
-        return false
     }
 
     private func accept() {
@@ -343,7 +304,6 @@ private struct EditingModifier: ViewModifier {
 }
 
 extension View {
-    /// The edit sheet and the Undo toast; see `EditingModifier`.
     func pawEditing(_ model: AppModel) -> some View {
         modifier(EditingModifier(model: model))
     }

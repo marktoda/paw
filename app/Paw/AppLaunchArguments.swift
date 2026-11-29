@@ -39,7 +39,7 @@ enum LaunchArgument: String, CaseIterable, DebugLaunchArgument {
 
     /// Word, `cancel|nomatch|lockout|notenrolled`: what the simulated Face ID answers.
     case simFaceId = "pawSimFaceId"
-    /// Number: milliseconds the simulated clock moves on each time paw goes to the background.
+    /// Number: milliseconds the simulated clock moves on each time paw comes back from the background.
     case simAwayMs = "pawSimAwayMs"
     /// Number: seconds the system keeps a copied password on the pasteboard.
     case simPasteboardSecs = "pawSimPasteboardSecs"
@@ -59,8 +59,6 @@ enum LaunchArgument: String, CaseIterable, DebugLaunchArgument {
     case simRemote = "pawSimRemote"
     /// Word: what another computer does to the simulated git host (`SimRemoteChange`).
     case simRemoteChange = "pawSimRemoteChange"
-    /// Flag: the simulated git host refuses pushes.
-    case simRemoteRefusePushes = "pawSimRemoteRefusePushes"
     /// Flag: the simulated git host cuts the next connection off half way.
     case simRemoteDrop = "pawSimRemoteDrop"
     /// Word: the simulated GitHub, and how it behaves (`SimGitHubMode`).
