@@ -125,16 +125,23 @@ struct UsbKeyConnector: KeyConnector {
     }
 }
 
-/// Minimal, and unverified on hardware: a reader appearing plugs in, the
-/// list emptying unplugs, and the first reader's card becoming valid says
-/// so again, so a key that finishes powering up after its reader appeared
-/// is read then, without a replug. A key pulled out mid-command is also
-/// caught by the core as a reader failure.
+/// Unverified on hardware. A reader appearing plugs in and the list
+/// emptying unplugs. The first reader's card is followed too, from its
+/// state now: a card that stops being usable while its reader stays (the
+/// key reset, or slept with the iPhone) unplugs, ending a session the key
+/// no longer answers, and one becoming usable plugs in again. That is what
+/// pulling the key out and putting it back did by hand. A key pulled out
+/// mid-command is also caught by the core as a reader failure.
 @MainActor
 private final class ReaderWatch {
     private let changed: @MainActor (Bool) -> Void
     private var slotWatch: NSKeyValueObservation?
     private var slotStateWatch: NSKeyValueObservation?
+    /// The card's last usable-or-not, so each change is told once.
+    private var cardUsable: Bool?
+    /// Counts the readers' changes, so a card watch from before one is
+    /// not heard.
+    private var generation = 0
 
     init(manager: TKSmartCardSlotManager, changed: @escaping @MainActor (Bool) -> Void) {
         self.changed = changed
@@ -150,30 +157,38 @@ private final class ReaderWatch {
     }
 
     private func readersChanged(present: Bool) {
+        generation += 1
+        slotStateWatch = nil
+        cardUsable = nil
         if present {
-            watchSlotState()
-        } else {
-            slotStateWatch = nil
+            watchSlotState(generation: generation)
         }
         changed(present)
     }
 
-    private func watchSlotState() {
+    private func cardChanged(usable: Bool, generation: Int) {
+        guard generation == self.generation, usable != cardUsable else { return }
+        cardUsable = usable
+        changed(usable)
+    }
+
+    private func watchSlotState(generation: Int) {
         guard let manager = TKSmartCardSlotManager.default, let name = manager.slotNames.first else { return }
         manager.getSlot(withName: name) { [weak self] slot in
             guard let slot else { return }
-            let watch = slot.observe(\.state, options: [.new]) { [weak self] slot, _ in
-                guard slot.state == .validCard else { return }
+            let watch = slot.observe(\.state, options: [.initial, .new]) { [weak self] slot, _ in
+                let usable = slot.state == .validCard
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        self?.changed(true)
+                        self?.cardChanged(usable: usable, generation: generation)
                     }
                 }
             }
             let handoff = Handoff(value: watch)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    self?.slotStateWatch = handoff.value
+                    guard let self, generation == self.generation else { return }
+                    self.slotStateWatch = handoff.value
                 }
             }
         }

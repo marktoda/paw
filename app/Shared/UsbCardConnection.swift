@@ -36,25 +36,37 @@ final class UsbCardConnection: CardConnection, @unchecked Sendable {
         guard gotSlot.wait(timeout: .now() + 5) == .success else {
             throw Failure.timedOut("the card reader")
         }
-        guard let card = slot?.makeSmartCard() else { throw Failure.noKey }
+        guard let slot, let card = Self.card(in: slot) else { throw Failure.noKey }
 
-        var opened = false
-        var openError: Error?
-        let began = DispatchSemaphore(value: 0)
-        card.beginSession { success, error in
-            opened = success
-            openError = error
-            began.signal()
-        }
         // Another process holding the key makes this queue; give up instead.
-        guard began.wait(timeout: .now() + 10) == .success else {
+        let request = SessionRequest()
+        card.beginSession { success, error in
+            // A grant after paw gave up would hold the key for an object
+            // nobody has, and every later session would wait behind it
+            // until the key was unplugged.
+            if !request.answered(success, error), success {
+                card.endSession()
+            }
+        }
+        guard let answer = request.wait(seconds: 10) else {
             throw Failure.timedOut("a session with the key")
         }
-        guard opened else {
-            throw Failure.sessionRefused(openError?.localizedDescription ?? "unknown")
+        guard answer.opened else {
+            throw Failure.sessionRefused(answer.error?.localizedDescription ?? "unknown")
         }
 
         self.card = card
+    }
+
+    /// The slot's card, once it can be used. A key just plugged in, or
+    /// woken with the iPhone, is probed for a moment first.
+    private static func card(in slot: TKSmartCardSlot) -> TKSmartCard? {
+        let deadline = Date().addingTimeInterval(3)
+        while true {
+            if let card = slot.makeSmartCard() { return card }
+            guard slot.state != .missing, Date() < deadline else { return nil }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
     }
 
     deinit {
@@ -81,5 +93,34 @@ final class UsbCardConnection: CardConnection, @unchecked Sendable {
                 message: failure?.localizedDescription ?? "The key sent no response.")
         }
         return response
+    }
+}
+
+/// One `beginSession` call: its answer, or that paw stopped waiting for it.
+private final class SessionRequest: @unchecked Sendable {
+    private let lock = NSLock()
+    private let done = DispatchSemaphore(value: 0)
+    private var answer: (opened: Bool, error: Error?)?
+    private var abandoned = false
+
+    /// The system's answer. False when the wait already gave up.
+    func answered(_ success: Bool, _ error: Error?) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !abandoned else { return false }
+        answer = (success, error)
+        done.signal()
+        return true
+    }
+
+    /// The answer, or `nil` after `seconds`; then a later answer is refused.
+    func wait(seconds: Double) -> (opened: Bool, error: Error?)? {
+        _ = done.wait(timeout: .now() + seconds)
+        lock.lock()
+        defer { lock.unlock() }
+        if answer == nil {
+            abandoned = true
+        }
+        return answer
     }
 }
