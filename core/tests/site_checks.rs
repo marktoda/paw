@@ -1,25 +1,16 @@
 //! What AutoFill checks besides an entry's name: international domain
 //! names, the entry's own `url:` lines, and the user name it fills.
 
+#[path = "support/entries.rs"]
+mod entries;
+
+use entries::entries;
 use paw_core::entry::opened::OpenedEntry;
 use paw_core::open::{check_entry_url, fill_username};
 use paw_core::store::service::{
     MatchKind, NamePairing, UrlCheck, display_host, host_of, match_services, match_site, path_user, service_host,
     suggestion_domain, url_site,
 };
-use paw_core::store::tree::EntryRef;
-
-fn entries(paths: &[&str]) -> Vec<EntryRef> {
-    let mut out: Vec<EntryRef> = paths
-        .iter()
-        .map(|path| {
-            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-            EntryRef { path: (*path).into(), name: name.into(), folder: folder.into() }
-        })
-        .collect();
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    out
-}
 
 // MARK: International domain names
 

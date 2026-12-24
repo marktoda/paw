@@ -9,24 +9,24 @@ mod key_common;
 mod support;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use paw_core::copies::{CopyCache, CopyStatus};
 use paw_core::github::GitHubAccount;
 use paw_core::task::StoreSync;
 use paw_core::write::StoreWriter;
-use paw_core::github::{TokenVault, VaultError};
+use paw_core::github::TokenVault;
 use paw_core::key::KeyPort;
 use paw_core::report::{DiagnosticsFacts, LastSyncState, diagnostics_text};
 use paw_core::sim::SimulatedKey;
 use paw_core::sim::copies::{SimClock, SimKeystore};
-use paw_core::sim::fixture::{encrypt, other_key};
+use paw_core::sim::fixture::{encrypt, other_key, other_key_fingerprint_hex};
+use paw_core::sim::github::SimTokenVault;
 use paw_core::store::pairings::SitePairings;
-use paw_core::write::{Keyring, LineStatus};
+use paw_core::write::LineStatus;
 use key_common::PIN;
-use support::git;
+use support::Store;
 
 fn card() -> Arc<SimulatedKey> {
     SimulatedKey::new(PIN.into(), false, 50)
@@ -40,56 +40,21 @@ fn for_other(text: &str) -> Vec<u8> {
     encrypt(&[other_key().unwrap()], text.as_bytes()).unwrap()
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02X}")).collect()
-}
-
-fn other_fingerprint() -> String {
-    use pgp::types::KeyDetails;
-    hex(other_key().unwrap().fingerprint().as_bytes())
-}
-
-/// A set-up store laid out as setup leaves it (`state/repo`), with the
-/// card's key pinned and the recipients accepted.
-struct Store {
-    _root: tempfile::TempDir,
-    state: PathBuf,
-}
-
-impl Store {
-    fn state(&self) -> String {
-        self.state.to_string_lossy().into_owned()
-    }
-}
-
-fn store_with(files: &[(&str, &[u8])]) -> Store {
-    let root = tempfile::tempdir().unwrap();
-    let bare = root.path().join("bare.git");
-    git(root.path(), &["init", "--quiet", "--bare", "--initial-branch=main", bare.to_str().unwrap()]);
-    let seed = root.path().join("seed");
-    git(root.path(), &["clone", "--quiet", bare.to_str().unwrap(), seed.to_str().unwrap()]);
-    for (path, contents) in files {
-        let file = seed.join(path);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, contents).unwrap();
-    }
-    git(&seed, &["add", "-A"]);
-    git(&seed, &["commit", "--quiet", "-m", "The store."]);
-    git(&seed, &["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
-    let state = root.path().join("state");
-    let repo = state.join(paw_core::files::layout::REPO);
-    git(root.path(), &["clone", "--quiet", bare.to_str().unwrap(), repo.to_str().unwrap()]);
-    let store = paw_core::lock::StoreDirs::new(&state);
-    let mut keyring = Keyring::open(&store).unwrap();
-    keyring.pin_card_key(&store.exclusive().unwrap(), &card().decryption_key().unwrap()).unwrap();
-    keyring.accept_all_recipients_at_setup(&store.exclusive().unwrap()).unwrap();
+/// A set-up store for the card: its key pinned, and setup's saved state.
+fn store_with(gpg_id: &str, files: &[(&str, &[u8])]) -> Store {
+    let store = support::store_with(gpg_id, files);
+    store.pin(&card().decryption_key().unwrap());
     let setup = format!(
         "step=done\nident=0006:1\nssh_public_key={}\ndecryption_fingerprint={}\naddress=git@example.com:store.git\nopened=x\n",
         card().ssh_public_key(),
         card().fingerprint_hex()
     );
-    std::fs::write(state.join(paw_core::files::layout::SETUP), setup).unwrap();
-    Store { _root: root, state }
+    std::fs::write(store.state.join(paw_core::files::layout::SETUP), setup).unwrap();
+    store
+}
+
+fn state(store: &Store) -> String {
+    store.state.to_string_lossy().into_owned()
 }
 
 // MARK: Who can open these passwords
@@ -97,9 +62,8 @@ fn store_with(files: &[(&str, &[u8])]) -> Store {
 #[test]
 fn scopes_list_each_gpg_id_and_entries_for_other_keys() {
     let card_line = format!("{}\n", card().fingerprint_hex());
-    let archive_line = format!("{}\n", other_fingerprint());
-    let store = store_with(&[
-        (".gpg-id", card_line.as_bytes()),
+    let archive_line = format!("{}\n", other_key_fingerprint_hex().unwrap());
+    let store = store_with(&card_line, &[
         ("Banking/MyBank.gpg", &for_card("pw1\n")),
         ("Work/github.com.gpg", &for_card("pw2\n")),
         // Left over from a key the store no longer names.
@@ -109,7 +73,7 @@ fn scopes_list_each_gpg_id_and_entries_for_other_keys() {
         ("archive/laptop.gpg", &for_other("pw5\n")),
         ("archive/strays.gpg", &for_card("pw6\n")),
     ]);
-    let writer = StoreWriter::open(store.state());
+    let writer = StoreWriter::open(state(&store));
     let scopes = writer.recipient_scopes().unwrap();
     assert_eq!(scopes.len(), 2, "{scopes:?}");
 
@@ -163,8 +127,7 @@ fn entries_with_a_hidden_recipient_or_a_passphrase_are_unsure() {
     let card_id = &fpr[24..];
     let hidden = for_key_id("0000000000000000");
     let passphrase = (3, vec![4, 9, 0, 2]);
-    let store = store_with(&[
-        (".gpg-id", format!("{fpr}\n").as_bytes()),
+    let store = store_with(&format!("{fpr}\n"), &[
         ("card.gpg", &invented_entry(&[for_key_id(card_id)])),
         ("hidden.gpg", &invented_entry(std::slice::from_ref(&hidden))),
         ("card-and-hidden.gpg", &invented_entry(&[for_key_id(card_id), hidden])),
@@ -172,7 +135,7 @@ fn entries_with_a_hidden_recipient_or_a_passphrase_are_unsure() {
         ("passphrase.gpg", &invented_entry(&[passphrase])),
     ]);
 
-    let scopes = StoreWriter::open(store.state()).recipient_scopes().unwrap();
+    let scopes = StoreWriter::open(state(&store)).recipient_scopes().unwrap();
 
     assert_eq!(scopes.len(), 1, "{scopes:?}");
     assert_eq!(scopes[0].entry_count, 5);
@@ -326,23 +289,6 @@ fn bundled_server_keys_are_typed_and_cannot_be_forgotten() {
 
 // MARK: Copy diagnostics
 
-#[derive(Default)]
-struct Vault(Mutex<HashMap<String, Vec<u8>>>);
-
-impl TokenVault for Vault {
-    fn store(&self, name: String, secret: Vec<u8>) -> Result<(), VaultError> {
-        self.0.lock().unwrap().insert(name, secret);
-        Ok(())
-    }
-    fn load(&self, name: String) -> Result<Option<Vec<u8>>, VaultError> {
-        Ok(self.0.lock().unwrap().get(&name).cloned())
-    }
-    fn remove(&self, name: String) -> Result<(), VaultError> {
-        self.0.lock().unwrap().remove(&name);
-        Ok(())
-    }
-}
-
 const ACCESS_TOKEN: &str = "ghu_AccessTokenNeverShown0123";
 const RENEWAL_TOKEN: &str = "ghr_RenewalTokenNeverShown4567";
 
@@ -360,15 +306,14 @@ fn facts() -> DiagnosticsFacts {
 #[test]
 fn diagnostics_say_what_they_should_and_name_nothing() {
     let card_line = format!("{}\n", card().fingerprint_hex());
-    let store = store_with(&[
-        (".gpg-id", card_line.as_bytes()),
+    let store = store_with(&card_line, &[
         ("Banking/MyBank-Savings.gpg", &for_card("pw1\nlogin: alice.person@example.com\n")),
         ("Banking/Cards/Visa-Gold.gpg", &for_card("pw2\n")),
         ("octo-forum.gpg", &for_card("pw3\n")),
     ]);
     std::fs::write(store.state.join("remote"), "git@github.com:octo-owner/secret-store.git\n").unwrap();
 
-    let vault = Arc::new(Vault::default());
+    let vault = SimTokenVault::new();
     vault
         .store(
             "github-session".into(),
@@ -378,18 +323,18 @@ fn diagnostics_say_what_they_should_and_name_nothing() {
             .into_bytes(),
         )
         .unwrap();
-    let github = GitHubAccount::open(store.state(), vault);
+    let github = GitHubAccount::open(state(&store), vault);
 
     let clock = SimClock::new(1_795_520_000_000);
     let port = KeyPort::new(clock.clone());
-    port.set_key_log(store.state(), "app".into());
+    port.set_key_log(state(&store), "app".into());
     let session = port.plugged_in(card()).unwrap();
     let info = session.info();
     let window = store.state.join("window");
     let copies = copies_in(&window, &SimKeystore::new(), &clock);
     copies.put("Banking/MyBank-Savings", b"pw1\n", b"id", Duration::from_secs(3600)).unwrap();
 
-    let text = diagnostics_text(facts(), Some(store.state()), port.clone(), Some(github), Some(copies.clone()));
+    let text = diagnostics_text(facts(), Some(state(&store)), port.clone(), Some(github), Some(copies.clone()));
 
     for line in [
         "App: 1.0 (42)",
@@ -440,7 +385,7 @@ fn diagnostics_say_what_they_should_and_name_nothing() {
         DiagnosticsFacts { last_sync: None, last_checked_ms: None, ..facts() },
         None,
         bare_port,
-        Some(GitHubAccount::open(store.state(), Arc::new(Vault::default()))),
+        Some(GitHubAccount::open(state(&store), SimTokenVault::new())),
         Some(copies),
     );
     for line in ["Store: not set up", "Face ID copies: off", "GitHub: not signed in", "Key: not plugged in", "(empty)"] {

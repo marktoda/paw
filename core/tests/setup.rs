@@ -24,8 +24,8 @@ use paw_core::ssh::SshPublicKey;
 use paw_core::sync::hosts::{self, KnownHosts};
 use paw_core::remote::RefusedReason;
 use paw_core::sync::{Connection, HostKeyPin};
-use paw_core::write::{Draft, LineStatus, WriteStore};
-use support::{GitServer, git};
+use paw_core::write::{LineStatus, WriteStore};
+use support::{GitServer, git, new_entry};
 
 /// A key whose slots both ask for a touch as `touch` says.
 fn key(touch: SimTouch) -> Arc<SimulatedKey> {
@@ -661,10 +661,7 @@ fn an_executable_gpg_id_is_accepted_at_setup_like_any_file() {
     let writer = WriteStore::open(&rig.dir);
     let recipients = writer.folder_recipients("").unwrap();
     assert!(recipients.confirmed && !recipients.changed && recipients.writable, "{recipients:?}");
-    let mut draft = Draft::new("");
-    draft.set_name("new-site");
-    draft.set_password("a new password");
-    writer.save(&draft).unwrap();
+    writer.save(&new_entry("", "new-site", "a new password")).unwrap();
     assert!(rig.dir.join("repo/new-site.gpg").is_file());
 }
 

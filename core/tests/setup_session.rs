@@ -20,8 +20,8 @@ use paw_core::setup::{SetupError, SetupState, UnusableKeyReason};
 use paw_core::sim::copies::SimClock;
 use paw_core::sim::fixture::{ENTRY_COUNT, other_key_fingerprint_hex};
 use paw_core::sim::{SimTouch, SimulatedKey};
-use paw_core::write::{Draft, WriteError, WriteStore};
-use support::GitServer;
+use paw_core::write::{WriteError, WriteStore};
+use support::{GitServer, new_entry};
 
 const ENTRIES: u32 = ENTRY_COUNT as u32;
 
@@ -52,13 +52,6 @@ fn to_need_pin(w: &World) {
     w.rig.at_need_pin();
     assert_eq!(w.rig.sim.verify_attempts(), 0);
     assert_eq!(w.rig.sim.touch_count(), 0);
-}
-
-fn new_entry(name: &str) -> Draft {
-    let mut draft = Draft::new("");
-    draft.set_name(name);
-    draft.set_password("a new password");
-    draft
 }
 
 #[test]
@@ -96,7 +89,7 @@ fn after_setup_a_new_entry_saves_with_no_further_step() {
     assert!(ready.can_save, "{ready:?}");
     assert!(ready.missing_recipients.is_empty());
 
-    WriteStore::open(&w.rig.dir).save(&new_entry("new-site")).unwrap();
+    WriteStore::open(&w.rig.dir).save(&new_entry("", "new-site", "a new password")).unwrap();
     assert!(w.rig.dir.join("repo/new-site.gpg").is_file());
 
     // And it goes out with the next send, on the held PIN.
@@ -156,7 +149,7 @@ fn recipients_paw_has_no_key_for_leave_setup_done_but_say_saving_is_not_possible
     assert_eq!(ready.missing_recipients, [other.as_str()]);
     // The other recipient's line was not bound to the card.
     assert!(matches!(
-        WriteStore::open(&w.rig.dir).save(&new_entry("new-site")).unwrap_err(),
+        WriteStore::open(&w.rig.dir).save(&new_entry("", "new-site", "a new password")).unwrap_err(),
         WriteError::MissingRecipients { missing, .. } if missing == [other]
     ));
 }
