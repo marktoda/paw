@@ -37,6 +37,7 @@ struct SyncFailure: Equatable {
     /// Raw text from the host or the library, under "Details".
     var details: [String] = []
     let pill: String
+    let at = Date()
 
     /// The step the inline row offers after it.
     enum Step: Equatable {

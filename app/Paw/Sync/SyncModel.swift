@@ -249,29 +249,34 @@ final class SyncModel {
 
     /// What a sync that went through brought back, said on the pill, the
     /// status page and the card on Home. `true` if it needs looking at.
-    private func absorb(_ report: SyncReport?, kind: SyncKind) -> Bool {
+    private func absorb(_ report: SyncReport, kind: SyncKind) -> Bool {
         lastLeft = []
-        let now = Date()
-        lastChecked = now
-        LastChecked.record(now, repoDir: live.repoDir)
-        var needsLook = false
-        var waiting = false
-        if let report {
-            switch report.state {
-            case .remoteReplaced(let found):
-                replaced = found
-                needsLook = true
-            case .waiting:
-                waiting = true
-            case .upToDate:
-                replaced = nil
-                if kind == .send, report.pushed > 0 {
-                    requests.send(.toast("Sent"))
-                }
-            }
+        LastChecked.record(Date(), repoDir: live.repoDir)
+        if case .remoteReplaced(let found) = report.state {
+            gotThrough(replaced: found)
+        } else {
+            gotThrough(replaced: nil)
         }
-        live.announce(.synced(report?.integration, replaced: false))
-        return needsLook || (waiting && kind == .send && !heldBack.isEmpty)
+        if kind == .send, report.pushed > 0 {
+            requests.send(.toast("Sent"))
+        }
+        live.announce(.synced(report.integration, replaced: false))
+        return switch report.state {
+        case .remoteReplaced: true
+        case .waiting: kind == .send && !heldBack.isEmpty
+        case .upToDate: false
+        }
+    }
+
+    /// The check `LastChecked` holds reached the server, in front or in the
+    /// background, and found its history replaced or not. A check that
+    /// failed before it no longer matters; a failed send still does.
+    private func gotThrough(replaced: Replaced?) {
+        lastChecked = LastChecked.read(repoDir: live.repoDir)
+        self.replaced = replaced
+        if let failure, failure.during == .refresh, let lastChecked, failure.at < lastChecked {
+            self.failure = nil
+        }
     }
 
     /// A re-encrypt that ran to the end. Always back to the status page
@@ -298,8 +303,10 @@ final class SyncModel {
         // is refused or held back may differ.
         let ranSince = run != backgroundRun
         backgroundRun = run
-        if let seen = LastChecked.read(repoDir: live.repoDir) {
-            lastChecked = seen
+        // The background records only a check that brought the store level
+        // with the server, never one that found its history replaced.
+        if LastChecked.read(repoDir: live.repoDir) != lastChecked {
+            gotThrough(replaced: nil)
         }
         guard running == nil, !accepting else { return }
         let pending = BackgroundRefresh.takePending()
@@ -485,11 +492,8 @@ extension SyncModel {
                 ? "Connecting to \(host)\u{2026}" : kind.working(unpushed: unpushed)
             return (message, progress.map(\.counted))
         } done: { [weak self] outcome in
-            guard let self else { return false }
-            if case .synced(let report) = outcome {
-                return absorb(report, kind: kind)
-            }
-            return absorb(nil, kind: kind)
+            guard let self, case .synced(let report) = outcome else { return false }
+            return absorb(report, kind: kind)
         }
         job.stageShown = { [weak self] stage in
             if stage == .touch {
