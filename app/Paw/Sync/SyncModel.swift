@@ -55,8 +55,9 @@ final class SyncModel {
     @ObservationIgnored private var lastLeft: [LeftHeldBack] = []
     /// The status page is up, or comes up when the key sheet closes.
     private var statusUp = false
-    /// When a check in this run last found the history replaced.
-    @ObservationIgnored private var replacedFoundAt: Date?
+    /// When a check last fetched what the server has. Later than
+    /// `lastChecked` if it left something for the person.
+    @ObservationIgnored private var reachedAt: Date?
     private var keyKind: SyncKind = .refresh
     @ObservationIgnored private let sheetId = UUID()
     private let workQueue = DispatchQueue(label: "paw-sync", qos: .userInitiated)
@@ -256,9 +257,8 @@ final class SyncModel {
     private func absorb(_ report: SyncReport, kind: SyncKind) -> Bool {
         lastLeft = []
         let now = Date()
-        if case .remoteReplaced = report.state {
-            replacedFoundAt = now
-        } else {
+        reachedAt = now
+        if report.state != .remoteReplaced {
             recordChecked(now)
         }
         if kind == .send, report.pushed > 0 {
@@ -302,12 +302,12 @@ final class SyncModel {
         let ranSince = run != backgroundRun
         backgroundRun = run
         lastChecked = LastChecked.read(repoDir: live.repoDir)
-        // The last run may have found what only the person can decide, which
-        // leaves `lastChecked` as it was, or have failed after one that set it.
-        let reached = [lastChecked, run.flatMap { $0.outcome.reachedServer ? $0.at : nil }].compactMap { $0 }.max()
+        // A run that left something for the person fetched too.
+        let left = run.flatMap { $0.outcome == .paused ? $0.at : nil }
+        reachedAt = [reachedAt, lastChecked, left].compactMap { $0 }.max()
         // A check that failed before one that reached the server no longer
         // matters; a failed send still does.
-        if let reached, let failure, failure.during == .refresh, failure.at < reached {
+        if let reachedAt, let failure, failure.during == .refresh, failure.at < reachedAt {
             self.failure = nil
         }
         guard running == nil, !accepting else { return }
@@ -464,8 +464,8 @@ final class SyncModel {
         switch result {
         case .success(let report):
             failure = nil
-            // The store is now as the server had it at that check.
-            if let found = replacedFoundAt, found > lastChecked ?? .distantPast { recordChecked(found) }
+            // The store is now as the server had it then.
+            if let reachedAt { recordChecked(reachedAt) }
             live.announce(.synced(report, replaced: true))
             requests.send(.leave(.sync(.replaced)))
             requests.send(.toast(keepChanges ? "Using the new store. Your changes are kept." : "Using the new store."))
