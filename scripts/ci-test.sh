@@ -14,7 +14,7 @@
 #
 # What runs is always given:
 #   PAW_ONLY  test names (scripts/test-id.sh), UI or unit, e.g.
-#             "GalleryTests KeyTests/testReadKeyShowsIdentityWithoutAPin";
+#             "GalleryTests EditTests/testADuplicateNameShowsTheCoresMessageAndBlocksSave";
 #             empty runs every UI test, less PAW_SKIP
 #   PAW_SKIP  UI test classes or Class/test names to leave out
 #   PAW_UNIT  1 adds every unit test (they take seconds), 0 adds none
@@ -33,6 +33,11 @@ case "${PAW_UNIT:-}" in
   *) echo "ci-test: PAW_UNIT must be 1 or 0" | tee "$report/errors.txt" >&2; exit 2 ;;
 esac
 
+ids="$("$root/scripts/test-id.sh" ${PAW_ONLY:-} 2> "$report/errors.txt")" || {
+  cat "$report/errors.txt" >&2
+  exit 2
+}
+
 udid="${PAW_SIM:-$("$root/scripts/ci-sim.sh" "$family")}"
 if [ -z "$udid" ]; then
   echo "No $family simulator available" | tee "$report/errors.txt"
@@ -40,7 +45,6 @@ if [ -z "$udid" ]; then
 fi
 xcrun simctl list devices available | grep "$udid" | tee "$report/device.txt"
 
-ids="$("$root/scripts/test-id.sh" ${PAW_ONLY:-})"
 if [ -n "$ids" ] && [ "$PAW_UNIT" = 1 ]; then
   ids="$ids"$'\n'PawTests
 fi
