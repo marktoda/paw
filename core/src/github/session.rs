@@ -287,11 +287,8 @@ impl TokenKeeper {
             return Ok(tokens.access);
         }
         let Some(refresh) = tokens.refresh.clone() else {
-            if force || !fresh {
-                self.forget()?;
-                return Err(GitHubError::from(RemoteFailure::SignedOut));
-            }
-            return Ok(tokens.access);
+            self.forget()?;
+            return Err(GitHubError::from(RemoteFailure::SignedOut));
         };
         if tokens.refresh_expires_at.is_some_and(|at| at <= now) {
             self.forget()?;
