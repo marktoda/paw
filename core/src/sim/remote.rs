@@ -1026,7 +1026,7 @@ pub mod steps {
     use crate::sync::operation::{self, SyncReport};
     use crate::fault::Fault;
     use crate::sync::{self, Cloned, Connection, OpenStore, Remote, SyncError, git_err};
-    use crate::write::{Author, TreeEdit, commit_edits};
+    use crate::write::{Author, NewCommit, TreeEdit, commit_edits};
 
     /// Clones the remote's default branch into the store's repository,
     /// which must be empty or not exist yet, as setup's download does.
@@ -1048,7 +1048,8 @@ pub mod steps {
     /// once it has encrypted the entry.
     pub fn commit(store: &StoreDirs, path: &str, contents: &[u8], message: &str, author: &Author) -> Result<String, Fault> {
         let held = store.exclusive()?;
-        commit_edits(&held, &OpenStore::open(store)?, &[TreeEdit::Write { path, contents }], message, author)
+        let commit = NewCommit { edits: vec![TreeEdit::Write { path, contents }], message: message.to_owned() };
+        Ok(commit_edits(&held, &OpenStore::open(store)?, &[commit], author)?.remove(0))
     }
 
     /// Integrates `origin/<branch>` into the current branch, as every
@@ -1071,7 +1072,7 @@ pub mod steps {
         store: &StoreDirs,
         record_wait: std::time::Duration,
     ) -> Result<(), sync::PushError> {
-        let pushing = store.lock().pushing(crate::lock::SEND_WAIT)?;
+        let pushing = store.pushing(crate::lock::SEND_WAIT)?;
         let store = OpenStore::open(store)?;
         let held = store.dirs.exclusive()?;
         sync::push_tip(connection, &store, held, &pushing, record_wait)

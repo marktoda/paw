@@ -85,7 +85,7 @@ impl StoreSync {
     /// host's keys (github.com's, ...) cannot be forgotten:
     /// `RemoteFailure::HostKeyBundled`.
     pub fn forget_host_key(&self) -> Result<(), SyncError> {
-        Ok(self.known_hosts().forget(&self.store.exclusive()?, &self.address)?)
+        Ok(KnownHosts::forget(&self.store.exclusive()?, &self.address)?)
     }
 
     /// "Send" as a key task (sign-in, `Push`): fetch, integrate and push on

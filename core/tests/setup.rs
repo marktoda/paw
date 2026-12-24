@@ -615,11 +615,11 @@ fn a_known_hosts_entry_is_only_replaced_by_forgetting_it() {
     let store = paw_core::lock::StoreDirs::new(dir.path());
     let known = KnownHosts::of(&store);
     let held = store.exclusive().unwrap();
-    known.add(&held, "git.example.org", 22, &support::ed25519_host_key()).unwrap();
+    KnownHosts::add(&held, "git.example.org", 22, &support::ed25519_host_key()).unwrap();
 
-    assert!(known.add(&held, "git.example.org", 22, &support::ecdsa_host_key()).is_err());
-    known.forget(&held, &StoreAddress::parse("git@git.example.org:store.git").unwrap().address).unwrap();
-    known.add(&held, "git.example.org", 22, &support::ecdsa_host_key()).unwrap();
+    assert!(KnownHosts::add(&held, "git.example.org", 22, &support::ecdsa_host_key()).is_err());
+    KnownHosts::forget(&held, &StoreAddress::parse("git@git.example.org:store.git").unwrap().address).unwrap();
+    KnownHosts::add(&held, "git.example.org", 22, &support::ecdsa_host_key()).unwrap();
     drop(held);
     let pin = known.lookup("git.example.org", 22).unwrap().unwrap();
     assert_eq!(pin.fingerprints(), HostKeyPin::parse(&support::ecdsa_host_key()).unwrap().fingerprints());

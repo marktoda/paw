@@ -249,12 +249,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
-
-    /// Whether two names collide under any of [`folded`]'s schemes.
-    fn same(a: &str, b: &str) -> bool {
-        let (a, b) = (folded(a), folded(b));
-        (0..SCHEMES).any(|scheme| a[scheme] == b[scheme])
-    }
+    use crate::path::same_file;
 
     /// Pairs a case- or normalisation-insensitive file system may take for
     /// one name; lower-casing alone misses most of them.
@@ -276,10 +271,10 @@ mod tests {
     #[test]
     fn folding_matches_case_and_normalisation() {
         for (a, b) in ONE_NAME {
-            assert!(same(a, b), "{a:?} {b:?}");
+            assert!(same_file(a, b), "{a:?} {b:?}");
         }
-        assert!(!same("a.", "a"));
-        assert!(!same("caf\u{e9}", "cafe"));
+        assert!(!same_file("a.", "a"));
+        assert!(!same_file("caf\u{e9}", "cafe"));
     }
 
     /// A tree of `(path, mode)` built through an index, so any names go.

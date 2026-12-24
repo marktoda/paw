@@ -316,10 +316,10 @@ fn from_web(text: &str) -> Result<ParsedAddress, AddressProblem> {
     github(owner, repo, |address| AddressNotice::GitHubWebAddress { address })
 }
 
-/// Saves `address` as `store`'s, once its download succeeded: one line, as
+/// Saves `address` as the store's, once its download succeeded: one line, as
 /// [`StoreAddress::display`] writes it.
-pub(crate) fn save_address(store: &StoreDirs, _held: &Exclusive, address: &StoreAddress) -> std::io::Result<()> {
-    let path = store.state_dir().join(crate::files::layout::REMOTE);
+pub(crate) fn save_address(held: &Exclusive, address: &StoreAddress) -> std::io::Result<()> {
+    let path = held.store().state_dir().join(crate::files::layout::REMOTE);
     crate::files::write_atomic(&path, format!("{}\n", address.display()).as_bytes())
 }
 

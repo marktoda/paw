@@ -262,9 +262,9 @@ impl Keyring {
         self.store.repo_dir()
     }
 
-    /// Every `.gpg-id` committed in the store (its current branch), outside
-    /// hidden folders, as `(path, bytes)`, e.g. `.gpg-id` and
-    /// `archive/.gpg-id`.
+    /// Every `.gpg-id` committed in the store (its current branch) that can
+    /// govern an entry paw shows or saves, as `(path, bytes)`, e.g.
+    /// `.gpg-id` and `archive/.gpg-id`: none in a hidden folder.
     pub(crate) fn committed_gpg_ids(&self) -> Result<Vec<(String, Vec<u8>)>, Fault> {
         let git = |e: git2::Error| Fault::local(format!("could not read the store: {}", e.message()));
         let OpenStore { repo, .. } = OpenStore::open(&self.store)?;
@@ -273,7 +273,6 @@ impl Keyring {
         tree.walk(git2::TreeWalkMode::PreOrder, |folder, entry| {
             let name = entry.name().unwrap_or_default();
             if entry.kind() == Some(git2::ObjectType::Tree) {
-                // Hidden folders (`.git`-like, `.extensions`) are not the store's.
                 return if crate::path::is_hidden(name) { git2::TreeWalkResult::Skip } else { git2::TreeWalkResult::Ok };
             }
             if name == crate::path::GPG_ID
@@ -289,7 +288,7 @@ impl Keyring {
     }
 
     fn save(&self, held: &Exclusive) -> Result<(), Fault> {
-        debug_assert!(held.covers(self.store.lock()), "the keyring changed without its store's lock");
+        debug_assert!(held.covers(&self.store), "the keyring changed without its store's lock");
         let mut text = format!("{HEADER}\n");
         for key in &self.keys {
             text.push_str(&format!("key {} card - - - - {}\n", key.fingerprint, B64.encode(key_bytes(&key.key)?)));

@@ -25,7 +25,6 @@ use paw_core::setup::Setup;
 use paw_core::task::{KeyOutcome, KeyTaskState};
 use paw_core::github::{Endpoints, GitHubAccount, RepositoryList, SignInState, TokenVault, VaultError};
 use paw_core::lock::StoreDirs;
-use paw_core::lock::StoreLock;
 use paw_core::files::layout::STORE_LOCK;
 use paw_core::setup::SetupState;
 use paw_core::sim::github::{SIM_CLIENT_ID, SimGitHub, SimPollClock};
@@ -359,7 +358,7 @@ fn refresh_save_undo_read_and_send_at_once_lose_nothing() {
         let (w, stop, reads) = (w.clone(), stop.clone(), reads.clone());
         workers.push(std::thread::spawn(move || {
             while !stop.load(Ordering::SeqCst) {
-                let _reading = StoreLock::for_state_dir(w.state()).shared().unwrap();
+                let _reading = StoreDirs::new(w.state()).shared().unwrap();
                 let store = PassStore::open(w.state().to_string_lossy().into_owned()).unwrap();
                 for entry in store.entries() {
                     let bytes = store.read_entry(&entry.path).unwrap();
@@ -499,7 +498,7 @@ fn a_reader_never_sees_a_checkout_halfway() {
             std::thread::spawn(move || {
                 while !stop.load(Ordering::SeqCst) {
                     // One reading moment: the listing and every file.
-                    let _reading = StoreLock::for_state_dir(w.state()).shared().unwrap();
+                    let _reading = StoreDirs::new(w.state()).shared().unwrap();
                     let store = PassStore::open(w.state().to_string_lossy().into_owned()).unwrap();
                     let mut seen = Vec::new();
                     for entry in store.entries().iter().filter(|e| e.path.starts_with("bulk/")) {
@@ -568,7 +567,7 @@ fn a_save_and_a_read_finish_while_a_fetch_is_stalled_mid_transfer() {
     });
     assert!(listed > 0);
     // Taking the store lock outright works too: the fetch does not hold it.
-    let held = StoreLock::for_state_dir(w.state()).exclusive_within(Duration::from_millis(200));
+    let held = StoreDirs::new(w.state()).exclusive_within(Duration::from_millis(200));
     assert!(held.is_ok(), "the store lock is free during the transfer");
     drop(held);
     assert_eq!(w.github.stalled_packs(), 1, "still stalled");
@@ -669,7 +668,7 @@ fn child_process_helper() {
         // Takes the store lock, leaves git lock files as a write cut short
         // would, says so, and waits to be killed.
         "hold" => {
-            let _held = StoreLock::for_state_dir(&state).exclusive().unwrap();
+            let _held = StoreDirs::new(&state).exclusive().unwrap();
             let git = state.join("repo/.git");
             std::fs::write(git.join("index.lock"), b"").unwrap();
             std::fs::write(git.join("refs/heads/main.lock"), b"").unwrap();
@@ -750,7 +749,7 @@ fn another_process_holding_the_lock_is_waited_for_and_its_death_frees_it() {
     wait_for(&w.dir.path().join("child-holds"));
 
     // Another process has it: a bounded wait, then a clear error.
-    let store = StoreLock::for_state_dir(w.state());
+    let store = StoreDirs::new(w.state());
     let started = Instant::now();
     let refused = store.exclusive_within(Duration::from_millis(300)).unwrap_err();
     assert!(started.elapsed() >= Duration::from_millis(300));
@@ -826,7 +825,7 @@ fn every_mutating_entry_point_returns_even_when_its_thread_holds_the_lock() {
         let what = if nested { "calls under the lock" } else { "plain calls" };
         let results = within(Duration::from_secs(120), what, move || {
             let w = w2;
-            let _outer = nested.then(|| StoreLock::for_state_dir(w.state()).exclusive().unwrap());
+            let _outer = nested.then(|| StoreDirs::new(w.state()).exclusive().unwrap());
             let tag = if nested { "n" } else { "p" };
             let repo = w.store();
             let writer = w.writer();
@@ -846,8 +845,7 @@ fn every_mutating_entry_point_returns_even_when_its_thread_holds_the_lock() {
             note("discard_all", queue::discard_all(&repo).map_err(|e| text(&e)));
             note("integrate", steps::integrate(&repo).map(drop).map_err(|e| text(&e)));
             note("accept_replaced_remote", sync::accept_replaced_remote(&repo, true).map(drop).map_err(|e| text(&e)));
-            let hosts = paw_core::sync::hosts::KnownHosts::of(&repo);
-            note("known_hosts.forget", hosts.forget(&repo.exclusive().unwrap(), &paw_core::sync::address::StoreAddress::parse("git@elsewhere.example:store.git").unwrap().address).map_err(|e| text(&e)));
+            note("known_hosts.forget", paw_core::sync::hosts::KnownHosts::forget(&repo.exclusive().unwrap(), &paw_core::sync::address::StoreAddress::parse("git@elsewhere.example:store.git").unwrap().address).map_err(|e| text(&e)));
 
             let ffi_writer = paw_core::write::StoreWriter::open(w.state().to_string_lossy().into_owned());
             note("accept_recipients", ffi_writer.accept_recipients(String::new()).map_err(|e| text(&e)));
@@ -984,7 +982,7 @@ fn a_push_that_landed_is_success_even_if_recording_it_has_to_wait_too_long() {
         let state = w.state().to_path_buf();
         w.remote.clone().before_next_push(move || {
             std::thread::spawn(move || {
-                let _held = StoreLock::for_state_dir(&state).exclusive().unwrap();
+                let _held = StoreDirs::new(&state).exclusive().unwrap();
                 held.send(()).unwrap();
                 let _ = released.recv_timeout(Duration::from_secs(30));
             });
@@ -1017,7 +1015,7 @@ fn a_refused_push_reports_the_refusal_not_busy_while_the_store_is_held() {
         let state = w.state().to_path_buf();
         w.remote.clone().before_next_push(move || {
             std::thread::spawn(move || {
-                let _held = StoreLock::for_state_dir(&state).exclusive().unwrap();
+                let _held = StoreDirs::new(&state).exclusive().unwrap();
                 held.send(()).unwrap();
                 let _ = released.recv_timeout(Duration::from_secs(30));
             });

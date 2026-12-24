@@ -164,7 +164,7 @@ impl GitHubAccount {
             .find(|r| r.full_name.eq_ignore_ascii_case(full_name))
             .ok_or_else(|| GitHubError::NotListed { full_name: full_name.to_owned() })?;
         let link = GitHubLink { full_name: chosen.full_name.clone(), ssh_address: chosen.ssh_address.clone() };
-        link.save(&self.store, &self.store.exclusive()?)?;
+        link.save(&self.store.exclusive()?)?;
         Ok(chosen.ssh_address.clone())
     }
 

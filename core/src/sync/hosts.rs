@@ -268,21 +268,22 @@ impl KnownHosts {
         }))
     }
 
-    /// Pins `key_line` for `host`, replacing nothing: a host that already
+    /// Pins `key_line` for `host` in the store held, replacing nothing: a host that already
     /// has a pinned key must be forgotten first. Refused for a host whose
     /// keys ship with paw. A change reads, changes and writes the whole
     /// file, under the store's lock.
-    pub fn add(&self, _held: &Exclusive, host: &str, port: u16, key_line: &str) -> Result<(), Fault> {
+    pub fn add(held: &Exclusive, host: &str, port: u16, key_line: &str) -> Result<(), Fault> {
         refuse_if_bundled(host, port)?;
         if key_line.contains(['\n', '\r']) || host.contains([' ', '\n', '\r']) {
             return Err(PawError::Store("not a host key line".into()).into());
         }
-        let mut entries = self.read()?;
+        let known = Self::of(held.store());
+        let mut entries = known.read()?;
         if entries.iter().any(|(h, p, _)| is((h.as_str(), *p), host, port)) {
             return Err(PawError::Store(format!("{host} already has a saved key")).into());
         }
         entries.push((host.to_owned(), port, key_line.to_owned()));
-        Ok(self.write(&entries)?)
+        Ok(known.write(&entries)?)
     }
 
     /// The person compared the fingerprint `checked` and trusts it: pins
@@ -303,7 +304,7 @@ impl KnownHosts {
         if presented.fingerprint() != checked.trim() {
             return Ok(false);
         }
-        self.add(&self.store.exclusive()?, host, port, &presented.line()?)?;
+        Self::add(&self.store.exclusive()?, host, port, &presented.line()?)?;
         Ok(true)
     }
 
@@ -311,11 +312,12 @@ impl KnownHosts {
     /// › Store › Forget server key, or "I expected this change" in setup.
     /// Refused for a host whose keys ship with paw: a different key from
     /// one of them is always refused.
-    pub fn forget(&self, _held: &Exclusive, address: &StoreAddress) -> Result<(), Fault> {
+    pub fn forget(held: &Exclusive, address: &StoreAddress) -> Result<(), Fault> {
         let (host, port) = (address.connect_host(), address.port);
         refuse_if_bundled(host, port)?;
-        let mut entries = self.read()?;
+        let known = Self::of(held.store());
+        let mut entries = known.read()?;
         entries.retain(|(h, p, _)| !is((h.as_str(), *p), host, port));
-        Ok(self.write(&entries)?)
+        Ok(known.write(&entries)?)
     }
 }
