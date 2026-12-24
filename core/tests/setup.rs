@@ -19,6 +19,7 @@ use paw_core::task::KeyTaskState;
 use paw_core::sync::address::{AddressProblem, StoreAddress};
 use paw_core::remote::RemoteFailure;
 use paw_core::setup::{SetupError, SetupFlow, SetupState};
+use paw_core::sim::fixture::ENTRY_COUNT;
 use paw_core::sim::{SimTouch, SimulatedKey};
 use paw_core::ssh::SshPublicKey;
 use paw_core::sync::hosts::{self, KnownHosts};
@@ -179,7 +180,7 @@ fn setup_reads_the_key_checks_the_host_downloads_and_opens_one_entry() {
 
     let downloading = Driver::helpful(PIN, &sim);
     let state = rig.result(rig.download_by(&downloading)).unwrap();
-    assert_eq!(state, SetupState::TestDecrypt { entries: 29 });
+    assert_eq!(state, SetupState::TestDecrypt { entries: ENTRY_COUNT as u32 });
     assert_eq!(sim.authentication_count(), 1);
     assert!(downloading.saw(|s| matches!(s, KeyTaskState::Working { progress: Some(_) })));
     assert_eq!(git(&rig.repo(), &["rev-parse", "HEAD"]), server.tip());
@@ -187,7 +188,7 @@ fn setup_reads_the_key_checks_the_host_downloads_and_opens_one_entry() {
     let checking = Driver::helpful(PIN, &sim);
     let state = rig.result(rig.test_decrypt_by(&checking)).unwrap();
     let SetupState::Done { opened, entries } = state else { panic!("{state:?}") };
-    assert_eq!(entries, 29);
+    assert_eq!(entries, ENTRY_COUNT as u32);
     assert!(!opened.starts_with("archive/"), "{opened}");
     assert_eq!(sim.decipher_count(), 1);
     assert_eq!(downloading.count(is_touch) + checking.count(is_touch), 2);

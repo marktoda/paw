@@ -17,7 +17,8 @@ use paw_core::recipients::{Access, Recipient};
 use paw_core::sim::SimulatedKey;
 use paw_core::sim::copies::SimClock;
 use paw_core::sim::fixture::{
-    OTHER_KEY_FOLDER, encrypt, other_key, other_key_fingerprint_hex, write_fixture_store, write_name_match_entries,
+    CARD_ENTRY_COUNT, OTHER_KEY_FOLDER, encrypt, other_key, other_key_fingerprint_hex, write_fixture_store,
+    write_name_match_entries,
 };
 use paw_core::store::service::{MatchKind, NamePairing};
 use paw_core::store::PassStore;
@@ -152,8 +153,8 @@ fn every_fixture_entry_for_the_card_opens_as_text() {
         assert!(doc.view().has_password, "{}", entry.path);
         opened += 1;
     }
-    assert_eq!(opened, 27);
-    assert_eq!(plugged.key.decipher_count(), 27);
+    assert_eq!(opened, CARD_ENTRY_COUNT);
+    assert_eq!(plugged.key.decipher_count() as usize, CARD_ENTRY_COUNT);
 }
 
 #[test]

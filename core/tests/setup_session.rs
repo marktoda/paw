@@ -19,13 +19,12 @@ use paw_core::remote::RemoteFailure;
 use paw_core::sync::hosts::KnownHosts;
 use paw_core::setup::{SetupError, SetupState, UnusableKeyReason};
 use paw_core::sim::copies::SimClock;
-use paw_core::sim::fixture::other_key_fingerprint_hex;
+use paw_core::sim::fixture::{ENTRY_COUNT, other_key_fingerprint_hex};
 use paw_core::sim::{SimTouch, SimulatedKey};
 use paw_core::write::{Draft, WriteError, WriteStore};
 use support::GitServer;
 
-/// The fixture store has 29 entries, 27 of them for the simulated key.
-const ENTRIES: u32 = 29;
+const ENTRIES: u32 = ENTRY_COUNT as u32;
 
 /// A key whose SSH login slot keeps a touch for a while (YubiKey "cached")
 /// and whose decryption slot wants one every time.
