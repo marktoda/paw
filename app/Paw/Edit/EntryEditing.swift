@@ -6,31 +6,30 @@ private struct EntryEditingModifier: ViewModifier {
     let session: OpenSession
 
     func body(content: Content) -> some View {
-        content.toolbar {
-            if let edits = model.storeSession.edits {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Edit") { edits.startEdit(session) }
-                        .accessibilityIdentifier("entry-edit")
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button {
-                            edits.startEdit(session, focusName: true)
-                        } label: {
-                            Label("Rename or move", systemImage: "folder")
-                        }
-                        .accessibilityIdentifier("entry-rename")
-                        Button(role: .destructive) {
-                            edits.confirmDelete(session)
-                        } label: {
-                            Label("Delete", systemImage: "trash")
-                        }
-                        .accessibilityIdentifier("entry-delete")
+        let edits = model.storeSession.edits
+        return content.toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Edit") { edits.startEdit(session) }
+                    .accessibilityIdentifier("entry-edit")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        edits.startEdit(session, focusName: true)
                     } label: {
-                        Label("More", systemImage: "ellipsis")
+                        Label("Rename or move", systemImage: "folder")
                     }
-                    .accessibilityIdentifier("entry-more")
+                    .accessibilityIdentifier("entry-rename")
+                    Button(role: .destructive) {
+                        edits.confirmDelete(session)
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                    .accessibilityIdentifier("entry-delete")
+                } label: {
+                    Label("More", systemImage: "ellipsis")
                 }
+                .accessibilityIdentifier("entry-more")
             }
         }
     }
@@ -43,7 +42,8 @@ struct EntryDeleteConfirm: View {
     let session: OpenSession
 
     var body: some View {
-        if let edits = model.storeSession.edits, edits.confirmingDelete == session.id {
+        let edits = model.storeSession.edits
+        if edits.confirmingDelete == session.id {
             Section {
                 InlineConfirmRow(
                     question: "Delete \(session.ref.name)?",

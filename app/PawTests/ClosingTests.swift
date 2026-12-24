@@ -52,6 +52,52 @@ final class ClosingTests: XCTestCase {
         XCTAssertEqual(model.path, [.entry(again)])
     }
 
+    func testARenamedEntryStaysOpenUntilItsFaceIdTimeEnds() async throws {
+        let fixture = try Fixture()
+        let model = fixture.model
+        let edits = model.storeSession.edits
+        let opened = await fixture.open("web/github.com")
+        let id = try XCTUnwrap(opened)
+
+        let form = try edits.editForm(try XCTUnwrap(model.session(id)), focusName: true)
+        form.name = "renamed.example"
+        form.changed()
+        await waitFor("who can open web") { form.folderWritable != nil }
+        XCTAssertTrue(edits.save(form), "\(form.problems) \(String(describing: form.saveProblem))")
+        XCTAssertNil(model.closedEntry(id), "The save moved its copy, it didn't end it")
+        XCTAssertEqual(model.session(id)?.ref.path, "web/renamed.example")
+        XCTAssertEqual(model.session(id)?.entry.password(), Fixture.githubPassword)
+        XCTAssertEqual(model.path, [.entry(id)])
+        XCTAssertNotNil(model.copies.copy(of: "web/renamed.example"))
+
+        fixture.clock.advanceMs(ms: 9 * 3_600_000)
+        model.timePassed()
+        XCTAssertNil(model.session(id), "A closed entry keeps nothing of it")
+        XCTAssertEqual(model.closedEntry(id)?.reason, .copyEnded)
+        XCTAssertEqual(model.closedEntry(id)?.ref.path, "web/renamed.example")
+    }
+
+    /// A save after the entry closed under the form opens it again.
+    func testASaveOpensAnEntryClosedUnderItsForm() async throws {
+        let fixture = try Fixture()
+        let model = fixture.model
+        let edits = model.storeSession.edits
+        let opened = await fixture.open("web/github.com")
+        let id = try XCTUnwrap(opened)
+        let form = try edits.editForm(try XCTUnwrap(model.session(id)), focusName: false)
+        fixture.clock.advanceMs(ms: 9 * 3_600_000)
+        model.timePassed()
+        XCTAssertEqual(model.closedEntry(id)?.reason, .copyEnded)
+
+        form.password = "Typed-pass-42"
+        form.changed()
+        await waitFor("who can open web") { form.folderWritable != nil }
+        XCTAssertTrue(edits.save(form), "\(form.problems) \(String(describing: form.saveProblem))")
+        XCTAssertNil(model.closedEntry(id))
+        XCTAssertEqual(model.session(id)?.entry.password(), "Typed-pass-42")
+        XCTAssertEqual(model.session(id)?.hadCopy, false, "A save makes no copy where there was none")
+    }
+
     func testAnOpenEntryStaysUnderTwoMinutesAway() async throws {
         let fixture = try Fixture()
         let model = fixture.model

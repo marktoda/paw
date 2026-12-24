@@ -148,8 +148,6 @@ final class StoreRootModel {
                 stateDir: stateDir, copies: copies, clock: platform.clock,
                 pasteboardLifetime: platform.pasteboardLifetime, keyPort: base.keyPort,
                 keys: platform.keys,
-                writing: StoreSession.Writing(
-                    writer: StoreWriter.open(stateDir: stateDir), sync: Result { try StoreSync.open(stateDir: stateDir) }),
                 gitHub: gitHub,
                 autoFill: AutoFillSuggestions(stateDir: stateDir),
                 setUp: SetUpStore(location: location, remove: { [weak self] in self?.removeStore() })))
@@ -169,36 +167,32 @@ final class StoreRootModel {
         if case .home(let model) = phase {
             model.lockNow()
         }
-        let problems = wipeAndRestart()
-        if let keychain = problems.keychain {
-            return "paw couldn't delete the Face ID keys from the keychain: \(describe(keychain))"
-        }
-        return problems.files.map { "paw couldn't delete the store: \($0.localizedDescription)" }
+        return wipeAndRestart().map { "paw couldn't delete the store: \($0.localizedDescription)" }
     }
 
     /// "Start setup again" after the host's identity changed, and "Delete
     /// and set up again" when the store could not be opened.
     func startOver() {
-        if let files = wipeAndRestart().files {
-            showFailure(files, detail: "paw couldn't delete the store: \(files.localizedDescription)")
+        if let error = wipeAndRestart() {
+            showFailure(error, detail: "paw couldn't delete the store: \(error.localizedDescription)")
         }
     }
 
     /// Wipes everything the store left on this iPhone, then setup again.
     /// Without the store's folders only what lies outside them goes.
-    private func wipeAndRestart() -> StoreWipe.Problems {
+    /// Returns why the files could not be deleted or the folders made
+    /// again, and then setup has not started.
+    private func wipeAndRestart() -> Error? {
         let location = reachableLocation
         let platform = platform
-        var problems = StoreWipe.wipe(location, keyPort: base?.keyPort, resetKeychain: { try platform.resetKeychain() })
-        guard problems.files == nil else { return problems }
         do {
+            try StoreWipe.wipe(location, keyPort: base?.keyPort, resetKeychain: { try platform.resetKeychain() })
             try location?.prepare()
         } catch {
-            problems.files = error
-            return problems
+            return error
         }
         route()
-        return problems
+        return nil
     }
 }
 
@@ -207,39 +201,27 @@ final class StoreRootModel {
 /// be opened.
 @MainActor
 enum StoreWipe {
-    struct Problems {
-        var keychain: Error?
-        var files: Error?
-    }
-
-    /// The folders go only with a `location`. `keyPort` forgets the PIN
-    /// and the enrolled key; `resetKeychain` deletes the Face ID copies'
+    /// The folders go only with a `location`; throws if they can't be
+    /// deleted, with everything else gone. `keyPort` forgets the PIN and
+    /// the enrolled key; `resetKeychain` deletes the Face ID copies'
     /// keychain items (`Platform.resetKeychain`).
-    static func wipe(_ location: StoreLocation?, keyPort: KeyPort?, resetKeychain: () throws -> Void) -> Problems {
-        var problems = Problems()
+    static func wipe(_ location: StoreLocation?, keyPort: KeyPort?, resetKeychain: () throws -> Void) throws {
         // Drops the PIN at once; the card is de-verified on the session's
         // own thread, never here on the main thread.
         keyPort?.session()?.forgetPin()
         keyPort?.setEnrolledKey(key: nil)
-        do {
-            try resetKeychain()
-        } catch {
-            problems.keychain = error
-        }
+        // Left behind, the keys open nothing: they only unwrap data keys
+        // kept in the copies' files (core/src/copies/format.rs).
+        try? resetKeychain()
         _ = CredentialIdentities.submit(.clear)
         LegacyStore.remove()
         BackgroundRefresh.forgetLastRun()
-        guard let location else { return problems }
+        guard let location else { return }
         LastChecked.forget(repoDir: location.repoDir.path)
         // Gone with the folder below too; cleared first in case that fails.
         try? SitePairings.open(stateDir: location.stateDir.path).clearPairings(entry: nil)
         try? OneTimeCodeEntries.open(stateDir: location.stateDir.path).clear()
-        do {
-            try location.removeAll()
-        } catch {
-            problems.files = error
-        }
-        return problems
+        try location.removeAll()
     }
 }
 

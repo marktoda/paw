@@ -13,6 +13,12 @@ struct AutoFillSource: @unchecked Sendable {
     /// The sites each name-only entry has filled on.
     let pairings: SitePairings
     let codes: OneTimeCodeEntries
+
+    /// Entries with a live Face ID copy. A list that can't be read gives
+    /// none: each still fills, with the key.
+    func entriesWithCopy() -> Set<String> {
+        Set(((try? copies?.list()) ?? []).map(\.entry))
+    }
 }
 
 /// The store as the extension finds it.

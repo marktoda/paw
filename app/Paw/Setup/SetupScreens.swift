@@ -152,7 +152,6 @@ private struct PlugInScreen: View {
                 .accessibilityIdentifier("plug-in-retry")
             }
         }
-        .onAppear { model.readKey() }
         #if DEBUG && targetEnvironment(simulator)
         .simulatorActions(simulatorActions)
         #endif

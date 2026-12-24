@@ -20,12 +20,12 @@ final class HeldBackModelTests: XCTestCase {
     /// `work/` a second key paw has the public half of, and a check with
     /// the key brought that in.
     private func heldBackChange() async throws -> (Fixture, StoreEdits, SyncModel) {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let model = fixture.model
-        let edits = try XCTUnwrap(model.storeSession.edits)
+        let edits = model.storeSession.edits
         let sync = try XCTUnwrap(model.storeSession.syncing, "The fixture store should sync")
         let other = SimulatedKey.newOther(pin: Fixture.pin, touchRequired: false, touchTimeoutMs: 15_000)
-        _ = try other.pinAsCard(stateDir: try XCTUnwrap(model.storeSession.stateDir))
+        _ = try other.pinAsCard(stateDir: model.storeSession.live.stateDir)
         try await fixture.add("held.example", folder: "work")
         let host = try XCTUnwrap(SimRemoteHandle.shared.host)
         let list = fixture.key.fingerprintHex() + "\n" + other.fingerprintHex() + "\n"

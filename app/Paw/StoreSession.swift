@@ -160,19 +160,10 @@ final class StoreSession {
         let pasteboardLifetime: TimeInterval?
         let keyPort: KeyPort
         let keys: any KeyConnector
-        /// The write side: `nil` where the store can't be written.
-        let writing: Writing?
         let gitHub: GitHubAccess?
-        /// AutoFill's suggestions, from this store from now on; `nil` where
-        /// nothing is suggested.
-        let autoFill: AutoFillSuggestions?
+        /// AutoFill's suggestions, from this store from now on.
+        let autoFill: AutoFillSuggestions
         let setUp: SetUpStore?
-    }
-
-    struct Writing {
-        let writer: StoreWriter
-        /// The queue, or why it could not be opened: then nothing syncs.
-        let sync: Result<StoreSync, Error>
     }
 
     let live: LiveStore
@@ -183,18 +174,15 @@ final class StoreSession {
     let clipboard: Clipboard
     let reader: KeyReader
     let keyTasks: KeyTaskDrivers
-    /// Where the store keeps its own state; `nil` where it can't be
-    /// written.
-    let stateDir: String?
-    /// Adding, editing and deleting; `nil` where the store can't be written.
-    let edits: StoreEdits?
+    /// Adding, editing and deleting.
+    let edits: StoreEdits
     /// The unpushed queue, sending and checking for changes; `nil` without
     /// the queue.
     let syncing: SyncModel?
     /// Why the queue could not be opened, so nothing syncs.
     let syncProblem: Error?
     let gitHub: GitHubAccess?
-    let autoFill: AutoFillSuggestions?
+    let autoFill: AutoFillSuggestions
     let setUp: SetUpStore?
     let requests: Signal<ScreenRequest>
     private var backgroundWatch: NSObjectProtocol?
@@ -210,7 +198,6 @@ final class StoreSession {
         clipboard = Clipboard(clock: parts.clock, systemLifetime: parts.pasteboardLifetime ?? Clipboard.lifetime)
         gitHub = parts.gitHub
         setUp = parts.setUp
-        stateDir = parts.writing == nil ? nil : parts.stateDir
         let reader = KeyReader(port: parts.keyPort, source: parts.keys)
         self.reader = reader
         let keyTasks = KeyTaskDrivers(reader: reader)
@@ -218,26 +205,21 @@ final class StoreSession {
         let requests = Signal<ScreenRequest>()
         self.requests = requests
         let syncing: SyncModel?
-        switch parts.writing?.sync {
-        case .success(let sync)?:
+        do {
             syncing = SyncModel(
-                sync: sync, live: live, requests: requests, keyTasks: keyTasks, copies: copies,
-                gitHub: parts.gitHub)
+                sync: try StoreSync.open(stateDir: parts.stateDir), live: live, requests: requests,
+                keyTasks: keyTasks, copies: copies, gitHub: parts.gitHub)
             syncProblem = nil
-        case .failure(let error)?:
+        } catch {
             syncing = nil
             syncProblem = error
-        case nil:
-            syncing = nil
-            syncProblem = nil
         }
         self.syncing = syncing
-        edits = parts.writing.map { writing in
-            StoreEdits(
-                writer: writing.writer, queue: syncing?.queue, live: live, copies: copies, requests: requests)
-        }
+        edits = StoreEdits(
+            writer: StoreWriter.open(stateDir: parts.stateDir), queue: syncing?.queue, live: live, copies: copies,
+            requests: requests)
         autoFill = parts.autoFill
-        autoFill?.follow(live)
+        autoFill.follow(live)
         reader.watch()
         // A background check that ends while paw is on screen; one that
         // ends in the background waits for the next `cameForward`.
@@ -254,7 +236,7 @@ final class StoreSession {
     /// paw is on screen again: AutoFill's suggestions are written again,
     /// and sync takes what background checks left.
     func cameForward() {
-        autoFill?.republish()
+        autoFill.republish()
         syncing?.cameForward()
     }
 }

@@ -107,15 +107,7 @@ final class AutoFillProviderTests: XCTestCase {
     }
 
     func testAFillWithTheKeyIsTheRequestsOnlyAnswer() async throws {
-        let location = StoreLocation(root: FileManager.default.temporaryDirectory
-            .appendingPathComponent("paw-unit-\(UUID().uuidString)", isDirectory: true))
-        try FileManager.default.createDirectory(at: location.stateDir, withIntermediateDirectories: true)
-        try writeFixtureStore(dir: location.repoDir.path)
-        let key = SimulatedKey(pin: Fixture.pin, touchRequired: false, touchTimeoutMs: 15_000)
-        let clock = SimClock(wallMs: Int64(Date().timeIntervalSince1970 * 1000)).asClock()
-        let platform = Platform.simulated(
-            .fill, keys: SimulatedKeyConnector(key: key), clock: clock, keystore: nil)
-        let source = try AutoFillSource.open(at: location, on: platform)
+        let source = try openSource(keystore: nil)
         let answers = Answers()
         let provider = makeProvider(.ready(source), answering: answers)
 
@@ -137,5 +129,76 @@ final class AutoFillProviderTests: XCTestCase {
         XCTAssertEqual(answers.ends, [])
         XCTAssertNil(provider.model)
         XCTAssertNotEqual(source.keyPort.session()?.holdsPin(), true, "The PIN is forgotten once the request ends")
+    }
+
+    /// Another face was added on the iPhone: the core ends every copy, so
+    /// the list offers the key again.
+    func testOnceFaceIdChangedEveryFillTakesTheKey() async throws {
+        let keystore = ChangeableKeystore()
+        let source = try openSource(keystore: keystore)
+        let answers = Answers()
+        let provider = makeProvider(.ready(source), answering: answers)
+
+        let withKey = provider.list([site("https://github.com")], kind: .password)
+        withKey.start()
+        await waitFor("the list, it is \(withKey.screen)") { withKey.screen == .list }
+        let github = try XCTUnwrap(withKey.listedMatches.first { $0.path == "web/github.com" })
+        withKey.pick(github)
+        await waitFor("the PIN, the sheet is at \(withKey.keyTask.stage)") { withKey.keyTask.stage.asksForPin }
+        withKey.keyTask.pin = Fixture.pin
+        withKey.keyTask.continueWithPin()
+        await waitFor("the fill") { !answers.fills.isEmpty }
+
+        let model = provider.list([site("https://github.com")], kind: .password)
+        model.start()
+        await waitFor("the list, it is \(model.screen)") { model.screen == .list }
+        XCTAssertFalse(model.opensWithKey(github), "The key kept a copy")
+        keystore.faceIdChanged = true
+        model.pick(github)
+        await waitFor("Face ID's answer") { model.notice != nil }
+        XCTAssertEqual(model.screen, .list)
+        XCTAssertTrue(model.opensWithKey(github), "Its copy ended with every other")
+        XCTAssertEqual(answers.fills.count, 1)
+        provider.shutDown()
+    }
+
+    private func openSource(keystore: DeviceKeystore?) throws -> AutoFillSource {
+        let location = StoreLocation(root: FileManager.default.temporaryDirectory
+            .appendingPathComponent("paw-unit-\(UUID().uuidString)", isDirectory: true))
+        try FileManager.default.createDirectory(at: location.stateDir, withIntermediateDirectories: true)
+        try writeFixtureStore(dir: location.repoDir.path)
+        let key = SimulatedKey(pin: Fixture.pin, touchRequired: false, touchTimeoutMs: 15_000)
+        let clock = SimClock(wallMs: Int64(Date().timeIntervalSince1970 * 1000)).asClock()
+        return try AutoFillSource.open(at: location, on: .simulated(
+            .fill, keys: SimulatedKeyConnector(key: key), clock: clock, keystore: keystore))
+    }
+}
+
+/// The simulated keystore, until `faceIdChanged`: its key is gone then.
+private final class ChangeableKeystore: DeviceKeystore, @unchecked Sendable {
+    private let keystore = SimKeystore().asKeystore()
+    private let lock = NSLock()
+    private var changed = false
+
+    var faceIdChanged: Bool {
+        get { lock.withLock { changed } }
+        set { lock.withLock { changed = newValue } }
+    }
+
+    func seal(secret: Data) throws -> Data {
+        try keystore.seal(secret: secret)
+    }
+
+    func unseal(sealed: Data, reason: String) throws -> Data {
+        if faceIdChanged { throw KeystoreError.KeyGone }
+        return try keystore.unseal(sealed: sealed, reason: reason)
+    }
+
+    func indexKey() throws -> Data {
+        try keystore.indexKey()
+    }
+
+    func reset() throws {
+        try keystore.reset()
     }
 }

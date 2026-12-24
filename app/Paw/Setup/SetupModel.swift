@@ -122,8 +122,8 @@ final class SetupModel {
     private(set) var whoCanOpenUnread = false
     /// Hex fingerprint of the key's SSH key, once read this launch.
     private(set) var sshFingerprint: String?
-    /// "Set up", Plug in or Try again asked for the key to be read: the
-    /// next read that works is setup's first step.
+    /// "Set up", Try again or coming back to Plug in asked for the key to
+    /// be read: the next read that works is setup's first step.
     @ObservationIgnored private var readingKey = false
     /// The entry the last check opens, as its task says: the key sheet's
     /// words name it.
@@ -174,9 +174,9 @@ final class SetupModel {
     }
 
     /// The key was read, or reading it failed. On Plug in, a key read is
-    /// setup's first step: a key coming in, or "Set up", Plug in and Try
-    /// again asking for it. Elsewhere (a relaunch past the first step) the
-    /// session is only opened, so the key sheet finds it.
+    /// setup's first step: a key coming in, or one asked for (`readKey`).
+    /// Elsewhere (a relaunch past the first step) the session is only
+    /// opened, so the key sheet finds it.
     private func keyWasRead(_ read: Result<KeySession, Error>) {
         let asked = readingKey
         readingKey = false
@@ -284,7 +284,8 @@ final class SetupModel {
         return readStoreAddress(text: trimmedAddress)
     }
 
-    /// "Set up" on the welcome screen: on to the key.
+    /// "Set up" on the welcome screen: on to the key. The one way to Plug
+    /// in, so the key is read here.
     func begin() {
         problem = nil
         started = true

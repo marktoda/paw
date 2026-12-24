@@ -5,8 +5,7 @@ import XCTest
 /// The app's model on the core's fixture store, in-process, as
 /// `FixtureSession` opens it for the UI tests, but with no screens and a
 /// simulated key of the test's own (no touch unless `touch`), whose first
-/// `failingReads` reads fail. `writable` sets the store up through the
-/// simulated git host, so it can be written and synced.
+/// `failingReads` reads fail.
 @MainActor
 final class Fixture {
     static let pin = FixtureSession.pin
@@ -21,10 +20,10 @@ final class Fixture {
     let model: AppModel
     let touchRequired: Bool
 
-    init(touch: Bool = false, failingReads: Int = 0, writable: Bool = false) throws {
+    init(touch: Bool = false, failingReads: Int = 0) throws {
         let key = SimulatedKey(pin: Self.pin, touchRequired: touch, touchTimeoutMs: 15_000)
         let hardware = FixtureSession.OwnHardware(key: key, failingReads: failingReads)
-        let fixture = try FixtureSession(on: hardware.platform, writable: writable)
+        let fixture = try FixtureSession(on: hardware.platform)
         self.key = key
         keys = hardware.keys
         clock = hardware.clock
@@ -106,7 +105,7 @@ final class Fixture {
     }
 
     /// A new entry with a typed password, saved as the form's Save does once
-    /// it knows who can open the folder. Needs a `writable` fixture.
+    /// it knows who can open the folder.
     func add(_ name: String, folder: String) async throws {
         try await FixtureSession.add(name, folder: folder, in: model)
     }

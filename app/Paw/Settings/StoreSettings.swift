@@ -43,39 +43,34 @@ struct StoreSettingsSections: View {
 
     @ViewBuilder private var storeSection: some View {
         let syncing = model.storeSession.syncing
-        let writer = model.storeSession.edits?.writer
-        if model.storeSession.setUp != nil || syncing != nil || writer != nil {
-            Section {
-                if let address = syncing?.address {
-                    LabeledContent {
-                        Text(address)
-                            .font(PawFont.footnote.monospaced())
-                            .foregroundStyle(PawColor.labelSecondary)
-                            .multilineTextAlignment(.trailing)
-                            .textSelection(.enabled)
-                    } label: {
-                        Text("Address")
-                            .foregroundStyle(PawColor.label)
-                    }
-                    .accessibilityIdentifier("settings-address")
-                } else if let problem = model.storeSession.syncProblem {
-                    ErrorRow(kind: .warning, problem: SyncWords.off, nextStep: describe(problem))
+        Section {
+            if let address = syncing?.address {
+                LabeledContent {
+                    Text(address)
+                        .font(PawFont.footnote.monospaced())
+                        .foregroundStyle(PawColor.labelSecondary)
+                        .multilineTextAlignment(.trailing)
+                        .textSelection(.enabled)
+                } label: {
+                    Text("Address")
+                        .foregroundStyle(PawColor.label)
                 }
-                if let syncing {
-                    ServerIdentityRows(serverKeys: syncing.serverKeys)
-                }
-                if let writer {
-                    NavigationLink {
-                        RecipientsScreen(writer: writer)
-                    } label: {
-                        Text("Who can open")
-                            .foregroundStyle(PawColor.label)
-                    }
-                    .accessibilityIdentifier("settings-recipients")
-                }
-            } header: {
-                PawSectionHeader("Store")
+                .accessibilityIdentifier("settings-address")
+            } else if let problem = model.storeSession.syncProblem {
+                ErrorRow(kind: .warning, problem: SyncWords.off, nextStep: describe(problem))
             }
+            if let syncing {
+                ServerIdentityRows(serverKeys: syncing.serverKeys)
+            }
+            NavigationLink {
+                RecipientsScreen(writer: model.storeSession.edits.writer)
+            } label: {
+                Text("Who can open")
+                    .foregroundStyle(PawColor.label)
+            }
+            .accessibilityIdentifier("settings-recipients")
+        } header: {
+            PawSectionHeader("Store")
         }
     }
 }
@@ -111,12 +106,9 @@ struct RemoveStoreSection: View {
     }
 
     /// What Remove deletes, and the changes it would lose as they are now:
-    /// none where the store can't be written, unknown where its queue
-    /// can't be read.
+    /// unknown where the queue can't be read.
     var warning: String {
-        let session = model.storeSession
-        guard session.edits != nil else { return removeStoreWarning(unpushed: 0) }
-        return removeStoreWarning(unpushed: session.syncing?.queue.unsentCount)
+        removeStoreWarning(unpushed: model.storeSession.syncing?.queue.unsentCount)
     }
 
     private func remove(_ setUp: SetUpStore) {
