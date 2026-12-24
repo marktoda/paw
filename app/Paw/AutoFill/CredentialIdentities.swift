@@ -127,8 +127,10 @@ enum CredentialIdentities {
 /// suggestions.
 @MainActor @Observable
 final class AutoFillSuggestions {
-    /// Why an opened entry's one-time code couldn't be noted, said in
-    /// Settings with the code suggestions.
+    /// Settings › Suggest one-time codes, as the core keeps it.
+    private(set) var codesEnabled: Bool
+    /// Why the setting couldn't be changed, or an opened entry's one-time
+    /// code noted; `nil` once either works. Said in Settings.
     private(set) var codesProblem: String?
     private let pairings: SitePairings
     private let codes: OneTimeCodeEntries
@@ -139,7 +141,9 @@ final class AutoFillSuggestions {
     init(stateDir: String,
          submit: @escaping @MainActor (CredentialIdentities.Request) -> Task<Void, Never> = CredentialIdentities.submit) {
         pairings = SitePairings.open(stateDir: stateDir)
-        codes = OneTimeCodeEntries.open(stateDir: stateDir)
+        let codes = OneTimeCodeEntries.open(stateDir: stateDir)
+        self.codes = codes
+        codesEnabled = codes.enabled()
         self.submit = submit
     }
 
@@ -159,15 +163,16 @@ final class AutoFillSuggestions {
         }
     }
 
-    /// Settings › Suggest one-time codes.
-    var codesEnabled: Bool {
-        codes.enabled()
-    }
-
     /// Off deletes the list of entries with a code, and their suggestions.
-    func setCodesEnabled(_ on: Bool) throws {
-        defer { republish() }
-        try codes.setEnabled(enabled: on)
+    func setCodesEnabled(_ on: Bool) {
+        do {
+            try codes.setEnabled(enabled: on)
+            codesProblem = nil
+        } catch {
+            codesProblem = describe(error)
+        }
+        codesEnabled = codes.enabled()
+        republish()
     }
 
     /// Settings › Sites used: each entry named without a domain and the

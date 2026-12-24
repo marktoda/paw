@@ -23,7 +23,7 @@ struct SettingsSheet: View {
                         .foregroundStyle(PawColor.labelSecondary)
                 }
                 AutoFillSettingsSection(suggestions: model.storeSession.autoFill)
-                OneTimeCodeSettingsSection(model: model)
+                OneTimeCodeSettingsSection(suggestions: model.storeSession.autoFill)
                 SitesUsedSettingsSection(model: model)
                 FaceIdSettingsSection(model: model)
                 StoreSettingsSections(model: model)

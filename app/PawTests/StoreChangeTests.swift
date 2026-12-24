@@ -82,6 +82,24 @@ final class StoreChangeTests: XCTestCase {
         withExtendedLifetime(suggestions) {}
     }
 
+    func testAChangeToTheCodeSettingThatWorksClearsTheProblem() throws {
+        let files = FileManager.default
+        let stateDir = files.temporaryDirectory
+            .appendingPathComponent("paw-codes-\(UUID().uuidString)", isDirectory: true)
+        try files.createDirectory(at: stateDir, withIntermediateDirectories: true)
+        let suggestions = AutoFillSuggestions(stateDir: stateDir.path) { _ in Task {} }
+
+        try files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: stateDir.path)
+        suggestions.setCodesEnabled(true)
+        XCTAssertNotNil(suggestions.codesProblem)
+        XCTAssertFalse(suggestions.codesEnabled, "As the core keeps it")
+
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stateDir.path)
+        suggestions.setCodesEnabled(true)
+        XCTAssertNil(suggestions.codesProblem)
+        XCTAssertTrue(suggestions.codesEnabled)
+    }
+
     /// The suggestions a background check publishes are made as the open
     /// store's are, from that store's own state folder.
     func testAPublishUsesTheStoresOwnStateFolder() async throws {
