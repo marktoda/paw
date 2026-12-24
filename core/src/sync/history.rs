@@ -455,7 +455,7 @@ pub(crate) fn move_branch(
     if from == to {
         return Ok(record_seen()?);
     }
-    guard::check_commit(repo, to)?;
+    guard::refuse(repo, repo.find_commit(to)?.tree_id())?;
     let paths = changed_paths(repo, from, to)?;
     let before = Before::read(repo, store.dirs.repo_dir(), &paths)
         .map_err(|e| git2::Error::from_str(&format!("could not read the working copy: {e}")))?;

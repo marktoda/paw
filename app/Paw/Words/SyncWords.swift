@@ -67,6 +67,12 @@ extension SyncFailure {
             nextStep = sentences(StoreBusyWords.nextStep, waiting)
             details = []
             pill = notDone
+        case .Fault(.refused(let paths)):
+            self.kind = .nameTaken
+            problem = "The name of a waiting change is taken"
+            nextStep = "Discard the change, or rename the other one on a computer."
+            details = paths.map { "\($0.path): \(refusedWords($0))" }
+            pill = "\(notDone) \u{00B7} name taken"
         case .BeingSent, .NotWaiting, .QueueKeptChanging:
             self.kind = .other
             problem = Self.couldNot(kind)

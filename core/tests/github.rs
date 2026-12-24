@@ -775,6 +775,27 @@ fn an_entry_changed_on_both_sides_is_left_by_the_background_and_reported_in_fron
     }
 }
 
+/// A change here, and one there whose name is the same on an iPhone.
+#[test]
+fn a_waiting_change_whose_name_the_server_took_is_left_for_the_person_who_can_discard_it() {
+    let w = world();
+    w.set_up();
+    let author = paw_core::write::Author { name: "iPhone".into(), email: "paw@localhost".into() };
+    steps::commit(&w.store(), "web/Bank.gpg", b"mine", "Add given password for web/Bank to store.", &author).unwrap();
+    let theirs = w.remote.commit_file("web/bank.gpg".into(), b"theirs".to_vec(), "Add.".into()).unwrap();
+    let before = local_state(&w);
+
+    assert_eq!(w.account.background_refresh_with(secs(25), &|_| false), BackgroundOutcome::NeedsDecision);
+    let error = w.account.refresh_store().unwrap_err();
+
+    assert!(matches!(&error, SyncError::Fault { fault: Fault::Refused { .. } }), "{error:?}");
+    assert!(local_state(&w) == before, "the store changed");
+    paw_core::sync::queue::discard_all(&w.store()).unwrap();
+    w.account.refresh_store().unwrap();
+    assert_eq!(w.head(), theirs);
+    w.assert_consistent();
+}
+
 #[test]
 fn a_background_refresh_still_brings_in_the_remote_when_the_recipients_file_is_unreadable() {
     let w = world();

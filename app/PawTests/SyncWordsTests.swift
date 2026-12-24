@@ -89,6 +89,14 @@ final class SyncWordsTests: XCTestCase {
         XCTAssertEqual(remote.details, [])
         XCTAssertEqual(remote.pill, SyncWords.paused)
 
+        let taken = SyncFailure(
+            .Fault(fault: .refused(paths: [RefusedPath(path: "web/bank", reasons: [.sameNameAs(first: "web/Bank")])])),
+            during: .send, unpushed: 1, host: "h")
+        XCTAssertEqual(taken.kind, .nameTaken)
+        XCTAssertEqual(taken.problem, "The name of a waiting change is taken")
+        XCTAssertEqual(taken.details, ["web/bank: on an iPhone it is the same name as web/Bank"])
+        XCTAssertEqual(taken.pill, "Not sent \u{00B7} name taken")
+
         let other = SyncFailure(.Fault(fault: .local(detail: "boom")), during: .refresh, unpushed: 0, host: "h")
         XCTAssertEqual(other.kind, .other)
         XCTAssertNotEqual(

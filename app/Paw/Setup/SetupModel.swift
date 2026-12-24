@@ -470,7 +470,8 @@ final class SetupModel {
             case .address: connectToHost()
             case .plugIn: readKey()
             case .keyNotAccepted: checkAgain()
-            default: break
+            // Their own button is the retry.
+            case .welcome, .yourKey, .confirmHost, .done: break
             }
         }
     }

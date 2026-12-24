@@ -26,6 +26,8 @@ struct SyncFailure: Equatable {
         case remoteKeptMoving
         /// The remote holds something paw will not check out.
         case refusedRemote
+        /// A waiting change has a name the server now uses.
+        case nameTaken
         /// Cancel in the key sheet. Said quietly; the pill does not change.
         case cancelled
         case other

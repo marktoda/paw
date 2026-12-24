@@ -125,8 +125,8 @@ extension FixtureSession {
     static func add(_ name: String, folder: String, in model: AppModel) async throws {
         let edits = model.storeSession.edits
         let form = edits.addForm(folder: folder)
-        form.name = name
-        form.password = "Typed-pass-42"
+        form.texts.name = name
+        form.texts.password = "Typed-pass-42"
         form.changed()
         try await waitUntil("who can open \(folder)") { form.folderWritable != nil }
         guard form.canSave else {

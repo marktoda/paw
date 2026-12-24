@@ -405,6 +405,7 @@ impl SetupFlow {
         let pairs = self.saved.pairs();
         let pairs = pairs.iter().map(|(name, value)| (*name, value.as_str()));
         values::write(&self.store.state_dir().join(layout::SETUP), pairs).map_err(failed)?;
+        debug_assert_eq!(Saved::load(&self.store).ok().map(|s| s.step()), Some(self.saved.step()));
         Ok(self.state())
     }
 

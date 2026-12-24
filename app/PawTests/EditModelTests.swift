@@ -14,18 +14,18 @@ final class EditModelTests: XCTestCase {
         XCTAssertEqual(form.problem(for: .name), "Give it a name.")
         XCTAssertFalse(form.canSave)
 
-        form.name = "work/vpn"
+        form.texts.name = "work/vpn"
         form.changed()
         XCTAssertEqual(form.problem(for: .name), "Names can't contain /.")
         XCTAssertFalse(form.canSave)
 
         form.chooseFolder("web")
-        form.name = "GitHub.com"
+        form.texts.name = "GitHub.com"
         form.changed()
         XCTAssertEqual(form.problem(for: .name), "There's already an entry called 'github.com' in web.")
         XCTAssertFalse(form.canSave)
 
-        form.name = "github.com-2"
+        form.texts.name = "github.com-2"
         form.changed()
         XCTAssertNil(form.problem(for: .name))
         await waitFor("who can open web") { form.folderWritable != nil }
@@ -41,17 +41,17 @@ final class EditModelTests: XCTestCase {
         form.policyChanged()
         XCTAssertEqual(form.strengthWords, "Fair")
         form.generate()
-        XCTAssertEqual(form.password.count, 8)
+        XCTAssertEqual(form.texts.password.count, 8)
         // A generated password follows the length.
         form.policy.length = 12
         form.policyChanged()
-        XCTAssertEqual(form.password.count, 12)
+        XCTAssertEqual(form.texts.password.count, 12)
     }
 
     func testAGeneratedPasswordTypedOverAndTypedBackIsSavedAsShown() async throws {
         let (fixture, session, form) = try await editing("web/github.com")
         form.generate()
-        let made = form.password
+        let made = form.texts.password
         let password = form.binding(\.password, field: .password)
         password.wrappedValue = made + "x"
         password.wrappedValue = made

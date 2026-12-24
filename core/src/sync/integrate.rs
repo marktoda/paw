@@ -16,12 +16,12 @@ use std::path::Path;
 
 use git2::{Oid, Repository};
 
-use super::guard::{self, check_commit};
+use super::guard;
 use super::history::{KeptBoth, PawCommit, Replay, ReplayNotes, commits_between, WorkingCopy, ensure_clean, move_branch, paw_commits};
 use super::{OpenStore, SyncError, current_branch, git_err};
 use crate::fault::Fault;
 use crate::files::refs;
-use crate::remote::RefusedPath;
+use crate::remote::{RefusedPath, RemoteFailure};
 use crate::lock::{Exclusive, Shared, StoreDirs};
 
 /// What an integrate did. Entry names are for showing only, never for a
@@ -51,41 +51,62 @@ pub struct IntegrateReport {
 /// entries came in.
 #[uniffi::export]
 pub fn report_needs_a_look(report: &IntegrateReport) -> bool {
-    !(report.kept_both.is_empty()
-        && report.kept_local.is_empty()
-        && report.dropped_deletes.is_empty()
-        && report.recipients_changed.is_empty())
+    // Every field named, so that a new one has to be placed.
+    let IntegrateReport {
+        fast_forwarded: _,
+        replayed: _,
+        kept_both,
+        kept_local,
+        dropped_deletes,
+        recipients_changed,
+        added: _,
+        changed: _,
+        removed: _,
+    } = report;
+    !(kept_both.is_empty() && kept_local.is_empty() && dropped_deletes.is_empty() && recipients_changed.is_empty())
 }
 
 impl IntegrateReport {
     fn note(&mut self, notes: ReplayNotes) {
-        self.replayed += notes.replayed;
-        self.kept_both.extend(notes.kept_both);
-        self.kept_local.extend(notes.kept_local);
-        self.dropped_deletes.extend(notes.dropped_deletes);
+        let ReplayNotes { replayed, kept_both, kept_local, dropped_deletes } = notes;
+        self.replayed += replayed;
+        self.kept_both.extend(kept_both);
+        self.kept_local.extend(kept_local);
+        self.dropped_deletes.extend(dropped_deletes);
     }
 
     /// Adds a later integrate's report to this one.
     pub fn absorb(&mut self, later: IntegrateReport) {
-        self.fast_forwarded += later.fast_forwarded;
-        self.replayed += later.replayed;
-        self.kept_both.extend(later.kept_both);
-        self.kept_local.extend(later.kept_local);
-        self.dropped_deletes.extend(later.dropped_deletes);
-        self.recipients_changed.extend(later.recipients_changed);
-        for entry in later.added {
+        let IntegrateReport {
+            fast_forwarded,
+            replayed,
+            kept_both,
+            kept_local,
+            dropped_deletes,
+            recipients_changed,
+            added,
+            changed,
+            removed,
+        } = later;
+        self.fast_forwarded += fast_forwarded;
+        self.replayed += replayed;
+        self.kept_both.extend(kept_both);
+        self.kept_local.extend(kept_local);
+        self.dropped_deletes.extend(dropped_deletes);
+        self.recipients_changed.extend(recipients_changed);
+        for entry in added {
             if take(&mut self.removed, &entry) {
                 self.changed.push(entry);
             } else {
                 self.added.push(entry);
             }
         }
-        for entry in later.changed {
+        for entry in changed {
             if !self.added.contains(&entry) && !self.changed.contains(&entry) {
                 self.changed.push(entry);
             }
         }
-        for entry in later.removed {
+        for entry in removed {
             if !take(&mut self.added, &entry) {
                 take(&mut self.changed, &entry);
                 self.removed.push(entry);
@@ -203,8 +224,8 @@ pub(crate) struct Landing {
 /// Works out the integrate, the replay too: it writes objects, and leaves
 /// every ref, the index and the working copy alone.
 ///
-/// Fails with [`crate::remote::RemoteFailure::RefusedContent`] if a commit
-/// rebuilt on the remote's tip holds something paw will not check out.
+/// Fails with [`Fault::Refused`] if a waiting change does not fit on the
+/// remote's tip: its name may collide with one added there.
 pub(crate) fn plan(_reading: &Shared, store: &OpenStore) -> Result<Plan, SyncError> {
     let repo = &store.repo;
     let tips = tips(repo)?;
@@ -212,7 +233,7 @@ pub(crate) fn plan(_reading: &Shared, store: &OpenStore) -> Result<Plan, SyncErr
         return Ok(Plan::NothingFetched);
     };
     let (head, remote) = (tips.head, fetched.remote);
-    let refused = guard::check_tree(repo, repo.find_commit(remote).map_err(git_err)?.tree_id()).map_err(git_err)?;
+    let refused = guard::check_commit(repo, remote).map_err(git_err)?;
     if !refused.is_empty() {
         return Ok(Plan::Refused(refused));
     }
@@ -272,19 +293,24 @@ pub fn remote_replaced(dirs: &StoreDirs) -> Result<bool, SyncError> {
     }
 }
 
+/// The fetched tip holds `paths`, which paw will not check out.
+fn refused_content(paths: Vec<RefusedPath>) -> SyncError {
+    RemoteFailure::RefusedContent { paths }.into()
+}
+
 /// The reflog's word for an integrate.
 pub(crate) const INTEGRATE: &str = "paw: integrate";
 
 /// Integrates what was fetched, whatever it reports.
 ///
-/// If the remote's tip, or a commit rebuilt on it, holds something paw
-/// will not check out ([`super::refused_remote`]), this fails with
-/// [`crate::remote::RemoteFailure::RefusedContent`] naming the paths, and
-/// the branch, the working copy and the unpushed changes stay as they were.
+/// Fails as [`plan`] does, and with [`RemoteFailure::RefusedContent`] if the
+/// remote's tip holds something paw will not check out
+/// ([`super::refused_remote`]). The branch, the working copy and the
+/// unpushed changes then stay as they were.
 pub(crate) fn integrate(held: &Exclusive, store: &OpenStore) -> Result<Integration, SyncError> {
     match plan(held, store)? {
         Plan::NothingFetched => Ok(Integration::Integrated(IntegrateReport::default())),
-        Plan::Refused(paths) => Err(guard::Refused(paths).into()),
+        Plan::Refused(paths) => Err(refused_content(paths)),
         Plan::Replaced => Ok(Integration::RemoteReplaced),
         Plan::Land(landing) => Ok(Integration::Integrated(landing.land(held, store, INTEGRATE)?)),
     }
@@ -301,7 +327,10 @@ pub fn accept_replaced_remote(dirs: &StoreDirs, keep_changes: bool) -> Result<In
     let Some(fetched) = fetched(&tips)? else {
         return Ok(IntegrateReport::default());
     };
-    check_commit(repo, fetched.remote)?;
+    let refused = guard::check_commit(repo, fetched.remote).map_err(git_err)?;
+    if !refused.is_empty() {
+        return Err(refused_content(refused));
+    }
     let local = if keep_changes { fetched.waiting(repo, tips.head)? } else { Vec::new() };
     rebuild(repo, tips, fetched, fetched.remote, &local)?.land(&held, &store, "paw: take replaced remote")
 }

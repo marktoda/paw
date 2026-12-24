@@ -19,18 +19,9 @@ use crate::PawError;
 use crate::path::{GPG_ID, SCHEMES, folded, is_gpg_id_alias, unsafe_part};
 use crate::remote::{RefusedPath, RefusedReason};
 
-/// The repository contains something paw will not check out.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Refused(pub Vec<RefusedPath>);
-
 /// Folders this deep or deeper are refused: no store needs them, and a crafted
 /// tree could otherwise make the walk very long.
 const MAX_DEPTH: usize = 32;
-impl From<Refused> for super::SyncError {
-    fn from(refused: Refused) -> Self {
-        crate::remote::RemoteFailure::RefusedContent { paths: refused.0 }.into()
-    }
-}
 
 const TREE: i32 = 0o040000;
 const BLOB: i32 = 0o100644;
@@ -140,19 +131,20 @@ pub(crate) fn check_tree(repo: &Repository, tree: Oid) -> Result<Vec<RefusedPath
     Ok(refused)
 }
 
-/// [`check_tree`], failing if it refuses anything.
+/// [`check_tree`] for a tree paw is about to commit or move to, failing if
+/// it refuses anything.
 pub(crate) fn refuse(repo: &Repository, tree: Oid) -> Result<(), CheckError> {
     let refused = check_tree(repo, tree)?;
-    if refused.is_empty() { Ok(()) } else { Err(CheckError::Refused(Refused(refused))) }
+    if refused.is_empty() { Ok(()) } else { Err(CheckError::Refused(refused)) }
 }
 
-/// [`refuse`] for `commit`'s tree.
-pub(crate) fn check_commit(repo: &Repository, commit: Oid) -> Result<(), CheckError> {
-    refuse(repo, repo.find_commit(commit)?.tree_id())
+/// [`check_tree`] for `commit`'s tree.
+pub(crate) fn check_commit(repo: &Repository, commit: Oid) -> Result<Vec<RefusedPath>, git2::Error> {
+    check_tree(repo, repo.find_commit(commit)?.tree_id())
 }
 
 pub(crate) enum CheckError {
-    Refused(Refused),
+    Refused(Vec<RefusedPath>),
     Git(git2::Error),
 }
 
@@ -162,11 +154,10 @@ impl From<git2::Error> for CheckError {
     }
 }
 
-/// A change paw is making refused, rather than something the remote holds.
 impl From<CheckError> for crate::fault::Fault {
     fn from(error: CheckError) -> Self {
         match error {
-            CheckError::Refused(Refused(paths)) => Self::Refused { paths },
+            CheckError::Refused(paths) => Self::Refused { paths },
             CheckError::Git(error) => super::git_err(error).into(),
         }
     }
@@ -174,13 +165,9 @@ impl From<CheckError> for crate::fault::Fault {
 
 impl From<CheckError> for super::SyncError {
     fn from(error: CheckError) -> Self {
-        match error {
-            CheckError::Refused(refused) => refused.into(),
-            CheckError::Git(error) => super::git_err(error).into(),
-        }
+        crate::fault::Fault::from(error).into()
     }
 }
-
 
 /// Settings libgit2 reads from the repository's own configuration, and
 /// the value paw needs.

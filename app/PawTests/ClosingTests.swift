@@ -58,7 +58,7 @@ final class ClosingTests: XCTestCase {
         let id = try XCTUnwrap(opened)
 
         let form = try edits.editForm(try XCTUnwrap(model.session(id)), focusName: true)
-        form.name = "renamed.example"
+        form.texts.name = "renamed.example"
         form.changed()
         await waitFor("who can open web") { form.folderWritable != nil }
         XCTAssertTrue(edits.save(form), "\(form.problems) \(String(describing: form.saveProblem))")
@@ -87,7 +87,7 @@ final class ClosingTests: XCTestCase {
         model.timePassed()
         XCTAssertEqual(model.closedEntry(id)?.reason, .copyEnded)
 
-        form.password = "Typed-pass-42"
+        form.texts.password = "Typed-pass-42"
         form.changed()
         await waitFor("who can open web") { form.folderWritable != nil }
         XCTAssertTrue(edits.save(form), "\(form.problems) \(String(describing: form.saveProblem))")

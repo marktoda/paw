@@ -181,7 +181,7 @@ private struct EntryFormView: View {
             Button {
                 form.chooseFolder("")
             } label: {
-                FolderChoiceLabel(title: FolderWords.top, chosen: form.newFolder == nil && form.folder.isEmpty)
+                FolderChoiceLabel(title: FolderWords.top, chosen: form.newFolder == nil && form.texts.folder.isEmpty)
             }
             ForEach(form.folders, id: \.self) { folder in
                 let writable = form.folderOpenable[folder] ?? true
@@ -189,7 +189,7 @@ private struct EntryFormView: View {
                     form.chooseFolder(folder)
                 } label: {
                     if writable {
-                        FolderChoiceLabel(title: folder, chosen: form.newFolder == nil && form.folder == folder)
+                        FolderChoiceLabel(title: folder, chosen: form.newFolder == nil && form.texts.folder == folder)
                     } else {
                         Text(folder)
                         Text(MissingKeyWords.folder)
@@ -233,7 +233,7 @@ private struct EntryFormView: View {
 
     private var folderTitle: String {
         if form.newFolder != nil { return "New folder" }
-        return FolderWords.place(form.folder)
+        return FolderWords.place(form.texts.folder)
     }
 
     private var loginSection: some View {

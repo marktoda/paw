@@ -311,7 +311,8 @@ fn a_local_name_that_collides_with_a_remote_one_is_not_replayed() {
 
     let result = steps::integrate(&dir.store);
 
-    assert_refusal_names(&refused_content(result), "web/bank.gpg", "replay");
+    let Err(SyncError::Fault { fault: Fault::Refused { paths } }) = result else { panic!("{result:?}") };
+    assert_refusal_names(&paths, "web/bank.gpg", "replay");
     assert_eq!(git(dir.path(), &["rev-parse", "HEAD"]), head);
     assert_eq!(queue::unpushed(&dir.store).unwrap().len(), 1);
     // The remote alone is fine; the collision is with this device's change.

@@ -111,8 +111,8 @@ pub enum BackgroundOutcome {
     /// New changes came in.
     Updated,
     /// The server has something the person has to see or decide: a tree
-    /// paw will not check out, a replaced history, a changed `.gpg-id`, or
-    /// an entry changed on both sides. Nothing was changed; a refresh in
+    /// paw will not check out, a replaced history, a changed `.gpg-id`, an
+    /// entry changed on both sides, or a name a waiting change also has. Nothing was changed; a refresh in
     /// front says which it is.
     NeedsDecision,
     /// The deadline came first; the store is as it was or fully updated.
@@ -218,7 +218,9 @@ impl GitHubAccount {
         }
         let landing = match integrate::plan(&held, &store) {
             Ok(Plan::NothingFetched) => return BackgroundOutcome::UpToDate,
-            Ok(Plan::Refused(_) | Plan::Replaced) => return BackgroundOutcome::NeedsDecision,
+            Ok(Plan::Refused(_) | Plan::Replaced) | Err(SyncError::Fault { fault: Fault::Refused { .. } }) => {
+                return BackgroundOutcome::NeedsDecision;
+            }
             Ok(Plan::Land(landing)) if integrate::report_needs_a_look(&landing.report) => return BackgroundOutcome::NeedsDecision,
             Ok(Plan::Land(landing)) => landing,
             Err(e) => return failed(e),

@@ -298,8 +298,7 @@ pub fn clone_with_transfer(
     };
     let short = refs::short(&branch).ok_or_else(|| PawError::Git(format!("unexpected default branch {branch}")))?;
     let tip = repo.refname_to_id(&refs::remote_tracking(short)).map_err(git_err)?;
-    let tree = repo.find_commit(tip).map_err(git_err)?.tree_id();
-    let refused = guard::check_tree(repo, tree).map_err(git_err)?;
+    let refused = guard::check_commit(repo, tip).map_err(git_err)?;
     if !refused.is_empty() {
         return Ok(Cloned::Refused(refused));
     }
@@ -326,8 +325,7 @@ pub fn refused_remote(dirs: &StoreDirs) -> Result<Vec<RefusedPath>, Fault> {
     let Ok(tip) = repo.refname_to_id(&refs::remote_tracking(&short)) else {
         return Ok(Vec::new());
     };
-    let tree = repo.find_commit(tip).map_err(git_err)?.tree_id();
-    Ok(guard::check_tree(repo, tree).map_err(git_err)?)
+    Ok(guard::check_commit(repo, tip).map_err(git_err)?)
 }
 
 /// Before a change waiting to be sent is taken back: refused if a push
