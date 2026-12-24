@@ -73,7 +73,7 @@ final class EditModelTests: XCTestCase {
         let fixture = try Fixture()
         let opened = await fixture.open(path)
         let session = try XCTUnwrap(fixture.model.session(try XCTUnwrap(opened)))
-        let form = fixture.model.storeSession.edits.editForm(session, focusName: false)
+        let form = try fixture.model.storeSession.edits.editForm(session, focusName: false)
         return (fixture, session, form)
     }
 

@@ -57,7 +57,7 @@ final class GitHubAccessTests: XCTestCase {
         let host = try XCTUnwrap(SimRemoteHandle.shared.host)
         let github = try SimGitHub.start(remote: host, repository: "mira/password-store")
         let access = GitHubAccess(
-            core: github.openAccount(stateDir: try XCTUnwrap(session.stateDir), vault: SimTokenVault().asVault()),
+            core: github.openAccount(stateDir: session.live.stateDir, vault: SimTokenVault().asVault()),
             hosts: { _ in true })
         try await signInAndChoose(access)
         let sync = SyncModel(
