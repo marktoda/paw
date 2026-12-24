@@ -211,15 +211,12 @@ final class SyncWordsTests: XCTestCase {
 
     // MARK: The background check
 
-    private func background(_ outcome: BackgroundOutcome, integration: IntegrateReport? = nil,
-                            decisions: [RefreshDecision] = []) -> BackgroundRun {
-        BackgroundRefresh.summary(
-            of: BackgroundRefreshReport(outcome: outcome, integration: integration, decisions: decisions, unpushed: 0),
-            at: Date(timeIntervalSince1970: 0))
+    private func background(_ outcome: BackgroundOutcome) -> BackgroundRun {
+        BackgroundRefresh.summary(of: outcome, at: Date(timeIntervalSince1970: 0))
     }
 
     func testTheBackgroundCheckSaysHowItEnded() {
-        let updated = background(.updated, integration: report())
+        let updated = background(.updated)
         XCTAssertEqual(updated.outcome, .broughtIn)
         XCTAssertTrue(updated.changed)
         XCTAssertTrue(updated.success)
@@ -235,13 +232,10 @@ final class SyncWordsTests: XCTestCase {
         XCTAssertEqual(background(.outOfTime).outcome, .outOfTime)
     }
 
-    func testOnlyADecisionThatIsNotAHeldBackChangeNeedsThePerson() {
-        let held = background(.needsDecision, decisions: [.heldBack(count: 2)])
-        XCTAssertFalse(held.needsLook)
-        XCTAssertEqual(held.outcome, .upToDate)
-
-        let refused = background(.needsDecision, decisions: [.refusedRemote(paths: [])])
-        XCTAssertTrue(refused.needsLook)
-        XCTAssertEqual(refused.outcome, .paused)
+    func testWhatTheBackgroundCheckLeftNeedsThePerson() {
+        let left = background(.needsDecision)
+        XCTAssertTrue(left.needsLook)
+        XCTAssertFalse(left.changed)
+        XCTAssertEqual(left.outcome, .paused)
     }
 }

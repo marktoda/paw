@@ -11,7 +11,7 @@
 //! [`GitHubAccount::background_refresh_stoppable`] is what a background task calls,
 //! with nobody present. It does what a refresh does without a decision
 //! (fast-forward, replay local changes), and parks the rest for the
-//! person, changing nothing ([`RefreshDecision`]).
+//! person, changing nothing ([`BackgroundOutcome::NeedsDecision`]).
 //!
 //! It is bounded by a deadline and stops between whole steps once past it
 //! or once its `stop` says so (the transfer is also cut at the next chunk);
@@ -36,11 +36,10 @@ use super::{GitHubError, Secret};
 use crate::fault::Fault;
 use crate::files::{layout, values};
 use crate::remote::RemoteFailure;
-use crate::lock::{Exclusive, Shared, StoreDirs};
+use crate::lock::{Exclusive, StoreDirs};
 use crate::sync::address::{StoreAddress, github_repository, saved_address};
-use crate::sync::integrate::{self, IntegrateReport, Replaced};
-use crate::sync::operation::{SyncReport, SyncState};
-use crate::remote::RefusedPath;
+use crate::sync::integrate;
+use crate::sync::operation::SyncReport;
 use crate::sync::{OpenStore, SyncError, TransferProgress};
 
 /// The longest a background refresh waits for the store lock or for
@@ -105,28 +104,15 @@ pub enum RefreshStep {
     Integrate,
 }
 
-/// Something only the person can decide, found by a background refresh.
-/// Nothing was changed for it.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum RefreshDecision {
-    /// A `.gpg-id` changed on the server; not integrated in the
-    /// background. A foreground refresh brings it in and reports it.
-    RecipientsChanged { changes: Vec<String> },
-    /// The server's tree holds what paw will not check out.
-    RefusedRemote { paths: Vec<RefusedPath> },
-    /// The server's history was replaced.
-    RemoteReplaced { replaced: Replaced },
-    /// Waiting changes not encrypted for their entry's recipients now.
-    HeldBack { count: u32 },
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum BackgroundOutcome {
     /// The store already had everything.
     UpToDate,
-    /// New changes came in (see `integration`).
+    /// New changes came in.
     Updated,
-    /// Stopped for the person: see `decisions`.
+    /// The server has something the person has to see or decide: a tree
+    /// paw will not check out, a replaced history or a changed `.gpg-id`.
+    /// Nothing was changed; a refresh in front says which it is.
     NeedsDecision,
     /// The deadline came first; the store is as it was or fully updated.
     OutOfTime,
@@ -138,22 +124,6 @@ pub enum BackgroundOutcome {
     /// refusals are local here: the person sees them on the next refresh in
     /// front.
     Failed { fault: Fault },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct BackgroundRefreshReport {
-    pub outcome: BackgroundOutcome,
-    /// What integrating brought in, when it ran.
-    pub integration: Option<IntegrateReport>,
-    pub decisions: Vec<RefreshDecision>,
-    /// Local changes still waiting to be sent (with the key).
-    pub unpushed: u32,
-}
-
-impl BackgroundRefreshReport {
-    fn ended(outcome: BackgroundOutcome) -> Self {
-        Self { outcome, integration: None, decisions: Vec::new(), unpushed: 0 }
-    }
 }
 
 impl GitHubAccount {
@@ -196,17 +166,16 @@ impl GitHubAccount {
     /// During the transfer `stop(RefreshStep::Fetch)` is asked at each
     /// chunk, so a stop from another thread (the background task's
     /// expiration) cuts it short; the store is left as it was.
-    pub fn background_refresh_with(&self, budget: Duration, stop: &dyn Fn(RefreshStep) -> bool) -> BackgroundRefreshReport {
+    pub fn background_refresh_with(&self, budget: Duration, stop: &dyn Fn(RefreshStep) -> bool) -> BackgroundOutcome {
         let deadline = Instant::now() + budget;
         let stopping = |step| stop(step) || Instant::now() >= deadline;
         let lock_wait = || BACKGROUND_LOCK_WAIT.min(deadline.saturating_duration_since(Instant::now()));
-        let out_of_time = || BackgroundRefreshReport::ended(BackgroundOutcome::OutOfTime);
         let failed = |e: SyncError| {
             let fault = match e {
                 SyncError::Fault { fault } => fault,
                 own => Fault::local(own),
             };
-            BackgroundRefreshReport::ended(BackgroundOutcome::Failed { fault })
+            BackgroundOutcome::Failed { fault }
         };
         match self.keeper.signed_in() {
             Ok(true) => {}
@@ -219,16 +188,16 @@ impl GitHubAccount {
         };
 
         if stopping(RefreshStep::Token) {
-            return out_of_time();
+            return BackgroundOutcome::OutOfTime;
         }
         let http = Http::new(&self.endpoints, Some(deadline));
         match self.keeper.access_token(&http, None) {
             Ok(_) => {}
-            Err(GitHubError::OutOfTime) => return out_of_time(),
+            Err(GitHubError::OutOfTime) => return BackgroundOutcome::OutOfTime,
             Err(e) => return failed(e.into()),
         }
         if stopping(RefreshStep::Fetch) {
-            return out_of_time();
+            return BackgroundOutcome::OutOfTime;
         }
         let store = match OpenStore::open(&self.store) {
             Ok(store) => store,
@@ -237,75 +206,30 @@ impl GitHubAccount {
         let mut in_time = |_: TransferProgress| !stopping(RefreshStep::Fetch);
         let held = match self.fetch_with_token(&store, &http, &link, lock_wait(), &lock_wait, Some(&mut in_time)) {
             Ok(held) => held,
-            Err(_) if stopping(RefreshStep::Fetch) => return out_of_time(),
+            Err(_) if stopping(RefreshStep::Fetch) => return BackgroundOutcome::OutOfTime,
             Err(e) => return failed(e),
         };
         // From here to the end, local work only, with the store lock held:
         // checked and integrated as one step. Stopped here, `origin/*` has
         // moved and nothing else: the next refresh integrates it.
         if stopping(RefreshStep::Check) {
-            return out_of_time();
+            return BackgroundOutcome::OutOfTime;
         }
         let plan = match integrate::plan(&held, &store) {
             Ok(plan) => plan,
             Err(e) => return failed(e),
         };
-        let mut decisions = Vec::new();
-        if !plan.refused.is_empty() {
-            decisions.push(RefreshDecision::RefusedRemote { paths: plan.refused.clone() });
-        }
-        if !plan.recipients_changes.is_empty() {
-            decisions.push(RefreshDecision::RecipientsChanged { changes: plan.recipients_changes.clone() });
-        }
-        if let Some(replaced) = &plan.replaced {
-            decisions.push(RefreshDecision::RemoteReplaced { replaced: replaced.clone() });
-        }
-        let Waiting { held_back, unpushed } = Waiting::count(&held, &store);
-        if held_back > 0 {
-            decisions.push(RefreshDecision::HeldBack { count: held_back });
-        }
-        let parked = decisions.iter().any(|d| !matches!(d, RefreshDecision::HeldBack { .. }));
-        if parked {
-            return BackgroundRefreshReport { outcome: BackgroundOutcome::NeedsDecision, integration: None, decisions, unpushed };
+        if !plan.refused.is_empty() || plan.replaced.is_some() || !plan.recipients_changes.is_empty() {
+            return BackgroundOutcome::NeedsDecision;
         }
 
         if stopping(RefreshStep::Integrate) {
-            return out_of_time();
+            return BackgroundOutcome::OutOfTime;
         }
-        let report = match crate::sync::operation::integrate_fetched(&held, &store, plan) {
-            Ok(report) => report,
-            Err(e) => return failed(e),
-        };
-        let integration = report.integration;
-        let unpushed = match report.state {
-            SyncState::Waiting { unpushed } => unpushed,
-            _ => 0,
-        };
-        let changed = integration.fast_forwarded > 0 || integration.replayed > 0;
-        let outcome = if !decisions.is_empty() {
-            BackgroundOutcome::NeedsDecision
-        } else if changed {
-            BackgroundOutcome::Updated
-        } else {
-            BackgroundOutcome::UpToDate
-        };
-        BackgroundRefreshReport { outcome, integration: Some(integration), decisions, unpushed }
-    }
-}
-
-/// What is waiting to be sent, for the background report. The counts only
-/// inform the person; one that can't be read now counts as none, so the run
-/// still brings in what was fetched.
-struct Waiting {
-    held_back: u32,
-    unpushed: u32,
-}
-
-impl Waiting {
-    fn count(reading: &Shared, store: &OpenStore) -> Self {
-        Self {
-            held_back: crate::write::held_back::held_back_in(reading, store).map_or(0, |held| held.len() as u32),
-            unpushed: crate::sync::queue::waiting(reading, store).map_or(0, |queue| queue.commits.len() as u32),
+        match crate::sync::operation::integrate_fetched(&held, &store, plan) {
+            Ok(report) if report.integration.fast_forwarded > 0 => BackgroundOutcome::Updated,
+            Ok(_) => BackgroundOutcome::UpToDate,
+            Err(e) => failed(e),
         }
     }
 }
@@ -354,13 +278,13 @@ impl GitHubAccount {
 
     /// The background refresh: at most `seconds` long, never asks anyone
     /// anything, never pushes, and leaves every decision to the person
-    /// (see `BackgroundRefreshReport.decisions`). Safe to be killed. Ends
+    /// (`BackgroundOutcome.NeedsDecision`). Safe to be killed. Ends
     /// early once `stop.stop()` is called from any thread (the background
     /// task's expiration handler): between steps, or at the transfer's
     /// next chunk; a request already waiting on the network ends by the
     /// deadline. Ends `OutOfTime` then, with the store as it was or fully
     /// updated, and no lock held.
-    pub fn background_refresh_stoppable(&self, seconds: u32, stop: Arc<BackgroundStop>) -> BackgroundRefreshReport {
+    pub fn background_refresh_stoppable(&self, seconds: u32, stop: Arc<BackgroundStop>) -> BackgroundOutcome {
         self.background_refresh_with(Duration::from_secs(u64::from(seconds)), &|_| stop.is_stopped())
     }
 }

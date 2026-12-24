@@ -46,7 +46,7 @@ mod transport;
 
 pub use account::{GitHubAccount, SignOutReport};
 pub use device::{DeviceCode, DeviceSignIn, PollClock, SignInState, SystemPollClock};
-pub use refresh::{BackgroundOutcome, BackgroundRefreshReport, BackgroundStop, GitHubLink, RefreshDecision, RefreshStep};
+pub use refresh::{BackgroundOutcome, BackgroundStop, GitHubLink, RefreshStep};
 pub use repos::{GitHubRepository, RepositoryList};
 pub use session::{TokenVault, VaultError};
 

@@ -247,7 +247,7 @@ final class SyncModelTests: XCTestCase {
         if outcome == .upToDate {
             LastChecked.record(at, repoDir: fixture.model.storeSession.live.repoDir)
         }
-        BackgroundRefresh.record(BackgroundRun(record: .init(at: at, outcome: outcome), changed: false, needsLook: false))
+        BackgroundRefresh.record(BackgroundRun(record: .init(at: at, outcome: outcome)))
     }
 
     /// Commits a file named `name` to the git host. Commit times there are
