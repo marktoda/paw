@@ -8,10 +8,13 @@
 mod key_common;
 mod support;
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use paw_core::copies::{CopyCache, CopyStatus};
+use paw_core::fault::Fault;
 use paw_core::files::content_id;
 use paw_core::fingerprint::Fingerprint;
 use paw_core::entry::EntryDoc;
@@ -701,6 +704,136 @@ fn a_move_with_re_encryption_can_be_undone() {
     assert_eq!(s.file("Work/github.com"), before);
     assert!(!s.repo.join("Shared/github.com.gpg").exists());
     s.clean();
+}
+
+// --- a checkout that fails -------------------------------------------------
+
+/// What a change that was not made must leave alone, byte for byte: refs,
+/// `HEAD`, the index file and the working copy, its folders included.
+#[derive(Debug, PartialEq)]
+struct Snapshot {
+    refs: String,
+    head: Vec<u8>,
+    index: Vec<u8>,
+    files: BTreeMap<PathBuf, Vec<u8>>,
+    folders: BTreeSet<PathBuf>,
+}
+
+fn snapshot(s: &Store) -> Snapshot {
+    let git_dir = s.repo.join(".git");
+    let files = all_files(&s.repo).into_iter().filter(|(path, _)| !path.starts_with(&git_dir)).collect();
+    let mut folders = BTreeSet::new();
+    let mut stack = vec![s.repo.clone()];
+    while let Some(folder) = stack.pop() {
+        let children = std::fs::read_dir(&folder).unwrap().map(|child| child.unwrap().path());
+        stack.extend(children.filter(|path| path.is_dir() && *path != git_dir));
+        folders.insert(folder);
+    }
+    Snapshot {
+        refs: s.git(&["for-each-ref", "--format=%(refname) %(objectname)"]),
+        head: std::fs::read(git_dir.join("HEAD")).unwrap(),
+        index: std::fs::read(git_dir.join("index")).unwrap(),
+        files,
+        folders,
+    }
+}
+
+/// `change` fails and changes nothing while `locked` cannot be written in,
+/// as on a full disk, and is made once it can. The working copy has files
+/// of its own meanwhile, which are never touched.
+fn fails_whole_then_succeeds(s: &Store, locked: &str, change: impl Fn() -> Result<(), WriteError>) {
+    std::fs::write(s.repo.join("Work/stray"), "untracked").unwrap();
+    std::fs::write(s.repo.join("Work/Jira.gpg"), "changed elsewhere").unwrap();
+    std::fs::create_dir_all(s.repo.join(locked)).unwrap();
+    let allow = |mode| std::fs::set_permissions(s.repo.join(locked), std::fs::Permissions::from_mode(mode)).unwrap();
+    let before = snapshot(s);
+
+    allow(0o500);
+    let result = change();
+    allow(0o700);
+
+    let error = result.unwrap_err();
+    assert!(matches!(&error, WriteError::Fault { fault: Fault::Local { .. } }), "{error:?}");
+    assert!(!error.to_string().contains("putting the store back"), "{error}");
+    assert_eq!(snapshot(s), before);
+
+    change().unwrap();
+    assert_eq!(std::fs::read_to_string(s.repo.join("Work/stray")).unwrap(), "untracked");
+    assert_eq!(std::fs::read_to_string(s.repo.join("Work/Jira.gpg")).unwrap(), "changed elsewhere");
+    assert_eq!(s.git(&["status", "--porcelain"]), "M Work/Jira.gpg\n?? Work/stray");
+}
+
+#[test]
+fn a_save_whose_checkout_fails_changes_nothing() {
+    let s = store();
+    fails_whole_then_succeeds(&s, "Locked", || s.write().save(&new_entry("Locked", "x", "pw")).map(drop));
+    assert_eq!(s.decrypt("Locked/x"), "pw\n");
+    assert_eq!(s.queued(), [(ChangeKind::Added, "Locked/x".into(), None)]);
+}
+
+#[test]
+fn a_rename_whose_checkout_fails_changes_nothing() {
+    let s = store();
+    // The old file is removed before the new one cannot be written.
+    fails_whole_then_succeeds(&s, "Locked", || move_entry(&s.write(), "Work/github.com", "Locked/github.com", None).map(drop));
+    assert_eq!(s.queued(), [(ChangeKind::Renamed, "Locked/github.com".into(), Some("Work/github.com".into()))]);
+}
+
+#[test]
+fn an_edit_that_also_renames_is_made_whole_or_not_at_all() {
+    let s = store();
+    // The file differs from the last commit: what is put back is the file.
+    std::fs::write(s.repo.join("Work/github.com.gpg"), encrypted("not committed\n")).unwrap();
+    let mut draft = open(&s, "Work/github.com");
+    draft.set_folder("Locked");
+    draft.set_password("new-pw");
+    fails_whole_then_succeeds(&s, "Locked", || s.write().save(&draft).map(drop));
+    assert_eq!(s.queued().len(), 2);
+    assert!(s.decrypt("Locked/github.com").starts_with("new-pw\n"));
+}
+
+#[test]
+fn a_delete_whose_checkout_fails_changes_nothing() {
+    let s = store_with(&format!("{}\n", card().fingerprint_hex()), &[
+        ("Work/Jira.gpg", &encrypted("jira-pw\n")),
+        ("Locked/x.gpg", &encrypted("pw\n")),
+    ]);
+    fails_whole_then_succeeds(&s, "Locked", || s.write().delete("Locked/x").map(drop));
+    assert_eq!(s.queued(), [(ChangeKind::Deleted, "Locked/x".into(), None)]);
+}
+
+#[test]
+fn names_with_pattern_characters_are_put_back_literally() {
+    let s = store();
+    s.write().save(&new_entry("Work", "*", "star")).unwrap();
+    fails_whole_then_succeeds(&s, "Locked", || move_entry(&s.write(), "Work/*", "Locked/*", None).map(drop));
+    assert_eq!(s.decrypt("Work/github.com").lines().next(), Some("old-pw"));
+}
+
+#[test]
+fn a_save_with_no_branch_checked_out_moves_head_alone() {
+    let s = store();
+    s.git(&["checkout", "--quiet", "--detach"]);
+    let main = s.git(&["rev-parse", "main"]);
+
+    let saved = s.write().save(&new_entry("Work", "x", "pw")).unwrap();
+
+    assert_eq!(s.git(&["rev-parse", "HEAD"]), saved.commits[0]);
+    assert_eq!(s.git(&["rev-parse", "--abbrev-ref", "HEAD"]), "HEAD");
+    assert_eq!(s.git(&["rev-parse", "main"]), main);
+    s.clean();
+}
+
+#[test]
+fn a_rename_does_not_remove_a_folder_with_the_new_file_name() {
+    let s = store();
+    std::fs::create_dir(s.repo.join("Work/x.gpg")).unwrap();
+    std::fs::write(s.repo.join("Work/x.gpg/stray"), "untracked").unwrap();
+    let before = snapshot(&s);
+
+    move_entry(&s.write(), "Work/Jira", "Work/x", None).unwrap_err();
+
+    assert_eq!(snapshot(&s), before);
 }
 
 // --- no plaintext on disk --------------------------------------------------

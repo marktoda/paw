@@ -1,8 +1,9 @@
 //! Adding, editing, deleting, renaming and moving entries.
 //!
 //! Every change is one local commit of one entry, worded the way `pass`
-//! words it, made by one commit path (`commit::commit_edits`) that moves the
-//! branch through [`crate::sync`]'s history. None of it
+//! words it. `commit::commit_edits` builds the commits and moves the branch
+//! to them as a sync does (`sync::history::move_branch`): the files first,
+//! the branch last, and everything put back if either fails. None of it
 //! needs the key, the PIN or the network: encrypting needs only public
 //! keys, pinned on this device ([`keyring`]). The commits are exactly what
 //! the "not yet pushed" queue lists and what integrate replays.
@@ -26,7 +27,7 @@ use rand::rngs::OsRng;
 
 use crate::fault::Fault;
 pub use commit::Author;
-pub(crate) use commit::{TreeEdit, commit_edits};
+pub(crate) use commit::{NewCommit, TreeEdit, commit_edits};
 pub use draft::{Draft, DraftField, DraftProblem, EntryDraft};
 pub use keyring::{FolderRecipients, Keyring, LineStatus, RecipientLine};
 pub use ops::{Deleted, FollowUp, FollowUpFailure, Saved, StoreWriter, WriteStore};

@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use git2::Oid;
 
-use super::history::{ChangeKind, PawCommit, Replay, ensure_clean, move_branch, paw_commits};
+use super::history::{ChangeKind, PawCommit, Replay, WorkingCopy, ensure_clean, move_branch, paw_commits};
 use super::{OpenStore, SyncError, check_not_being_sent, current_branch, git_err};
 use crate::files::refs;
 use crate::lock::{Exclusive, Shared, StoreDirs};
@@ -92,7 +92,7 @@ fn rewrite_from(
     ensure_clean(&store.repo)?;
     let base = local.commits[from].commit.parent_id(0).map_err(git_err)?;
     let tip = rebuild(base)?;
-    move_branch(held, store, &local.branch, local.head, tip, None, why)
+    Ok(move_branch(held, store, WorkingCopy::Clean, &local.branch, local.head, tip, None, why)?)
 }
 
 /// Takes back the unpushed change `id`. Later changes are kept, rebuilt

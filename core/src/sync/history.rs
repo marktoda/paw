@@ -6,18 +6,17 @@
 //! still has what the commit started from, or the same entry changed on
 //! both sides and both versions are kept.
 
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 
 use git2::{
     Commit, Delta, DiffOptions, FileMode, ObjectType, Oid, Repository, Signature, Sort,
     StatusOptions, Tree,
 };
 
-use super::guard;
+use super::guard::{self, CheckError};
 use super::{SyncError, git_err};
 use crate::PawError;
-use crate::fault::Fault;
 use crate::path::{ENTRY_EXTENSION, unsafe_path, unsafe_path_err};
 
 /// What one paw commit did, as the queue screen names it.
@@ -420,81 +419,239 @@ pub(crate) fn ensure_clean(repo: &Repository) -> Result<(), SyncError> {
     if paths.is_empty() { Ok(()) } else { Err(SyncError::UncommittedChanges { paths }) }
 }
 
-/// Moves `branch` from `from` to `to`, makes the working copy and the index
-/// match, and records `seen` as the remote tip last accepted. `to` is
-/// checked first ([`guard::check_tree`]); if refused, nothing changes. Either all of
-/// that happens, or the branch, the index file and the working copy are put
-/// back exactly as they were; if putting them back fails too, the error
-/// says so. The working copy must be clean.
+/// What the caller of [`move_branch`] knows of the working copy.
+#[derive(Clone, Copy)]
+pub(crate) enum WorkingCopy {
+    /// [`ensure_clean`] found no changes in it.
+    Clean,
+    /// It may hold changes in files the move is not about, which stay.
+    MayHoldChanges,
+}
+
+/// Moves `branch` from `from`, which is checked out, to `to`, makes the
+/// files that differ between the two and their index entries match, and
+/// records `seen` as the remote tip last accepted. Every change to the
+/// branch goes through here. `to` is checked first ([`guard::check_tree`]);
+/// if refused, nothing changes. Either all of that happens, or the branch,
+/// the index file and those files are put back exactly as they were; if
+/// putting them back fails too, the error says so.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn move_branch(
     held: &crate::lock::Exclusive,
     store: &super::OpenStore,
+    working_copy: WorkingCopy,
     branch: &str,
     from: Oid,
     to: Oid,
     seen: Option<(&str, Oid)>,
     why: &str,
-) -> Result<(), SyncError> {
+) -> Result<(), CheckError> {
     debug_assert!(held.covers(store.dirs.lock()), "move_branch without its store's lock");
     let repo = &store.repo;
-    if from != to {
-        guard::check_commit(repo, to)?;
-        let old_tree = repo.find_commit(from).and_then(|c| c.tree()).map_err(git_err)?;
-        let new_tree = repo.find_commit(to).and_then(|c| c.tree()).map_err(git_err)?;
-        let index_file = repo.path().join("index");
-        let saved_index = std::fs::read(&index_file).ok();
-        // What could not be put back, if anything.
-        let restore = |mut failed: Vec<String>| -> Result<(), String> {
-            let mut index = || {
-                if let Err(e) = put_back_index(&index_file, saved_index.as_deref()) {
-                    failed.push(format!("the index: {e}"));
-                }
-            };
-            index();
-            let mut back = guard::checkout();
-            back.remove_untracked(true);
-            let files = repo.checkout_tree(old_tree.as_object(), Some(&mut back));
-            index();
-            if let Err(e) = files {
-                failed.push(format!("the files: {}", e.message()));
-            }
-            if failed.is_empty() { Ok(()) } else { Err(failed.join(", ")) }
-        };
-        let report = |e: git2::Error, restored: Result<(), String>| -> SyncError {
-            match restored {
-                Ok(()) => git_err(e).into(),
-                Err(left) => Fault::local(format!("{}; putting the store back failed too ({left})", git_err(e))).into(),
-            }
-        };
+    let record_seen = || match seen {
+        Some((name, tip)) => repo.reference(name, tip, true, why).map(drop),
+        None => Ok(()),
+    };
+    if from == to {
+        return Ok(record_seen()?);
+    }
+    guard::check_commit(repo, to)?;
+    let paths = changed_paths(repo, from, to)?;
+    let before = Before::read(repo, store.dirs.repo_dir(), &paths)
+        .map_err(|e| git2::Error::from_str(&format!("could not read the working copy: {e}")))?;
+    let undo = |e: git2::Error, branch_left: Option<git2::Error>| {
+        let mut left: Vec<String> = branch_left.iter().map(|e| format!("the branch: {}", e.message())).collect();
+        left.extend(before.put_back());
+        if left.is_empty() {
+            return e;
+        }
+        let left = left.join(", ");
+        git2::Error::from_str(&format!("{}; putting the store back failed too ({left})", e.message()))
+    };
 
-        let mut forward = guard::checkout();
-        if let Err(e) = repo.checkout_tree(new_tree.as_object(), Some(&mut forward)) {
-            return Err(report(e, restore(Vec::new())));
-        }
-        if let Err(e) = repo.reference_matching(branch, to, true, from, why) {
-            return Err(report(e, restore(Vec::new())));
-        }
-        if let Some((name, tip)) = seen
-            && let Err(e) = repo.reference(name, tip, true, why)
-        {
-            let undone = repo.reference_matching(branch, from, true, to, "undo");
-            let branch_left = undone.err().map(|undo| format!("the branch: {}", undo.message()));
-            return Err(report(e, restore(branch_left.into_iter().collect())));
-        }
-        return Ok(());
-    }
-    if let Some((name, tip)) = seen {
-        repo.reference(name, tip, true, why).map_err(git_err)?;
-    }
+    check_out(repo, working_copy, to, &paths).map_err(|e| undo(e, None))?;
+    repo.reference_matching(branch, to, true, from, why).map_err(|e| undo(e, None))?;
+    record_seen().map_err(|e| undo(e, repo.reference_matching(branch, from, true, to, "undo").err()))?;
     Ok(())
 }
 
-fn put_back_index(path: &Path, saved: Option<&[u8]>) -> std::io::Result<()> {
-    match saved {
-        Some(bytes) => std::fs::write(path, bytes),
-        None => match std::fs::remove_file(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            done => done,
-        },
+/// The files that differ between two commits' trees.
+fn changed_paths(repo: &Repository, from: Oid, to: Oid) -> Result<BTreeSet<PathBuf>, git2::Error> {
+    let tree = |id: Oid| repo.find_commit(id)?.tree();
+    let diff = repo.diff_tree_to_tree(Some(&tree(from)?), Some(&tree(to)?), None)?;
+    Ok(diff.deltas().filter_map(|delta| delta.new_file().path().map(Path::to_path_buf)).collect())
+}
+
+/// Makes the working copy and the index match `commit`, where only `paths`
+/// differ from it. No other file is written, whatever it holds.
+fn check_out(repo: &Repository, working_copy: WorkingCopy, commit: Oid, paths: &BTreeSet<PathBuf>) -> Result<(), git2::Error> {
+    let mut builder = guard::checkout();
+    match working_copy {
+        // Not held to `paths`: given many, libgit2 1.9 with `core.ignorecase`
+        // can leave out a file that takes a folder's name.
+        WorkingCopy::Clean => {}
+        // To libgit2 no paths means every path.
+        WorkingCopy::MayHoldChanges if paths.is_empty() => return Ok(()),
+        WorkingCopy::MayHoldChanges => {
+            // The names are taken literally. Left to itself, checkout reads
+            // them as patterns, and an entry called `web/*` would overwrite
+            // its neighbours.
+            builder.disable_pathspec_match(true);
+            for path in paths {
+                builder.path(path);
+            }
+        }
+    }
+    repo.checkout_tree(repo.find_commit(commit)?.as_object(), Some(&mut builder))
+}
+
+/// The files a checkout is about to write or remove, and the index file, as
+/// they are on disk: what each holds, or `None` if there is no such file.
+struct Before {
+    index: (PathBuf, Option<Vec<u8>>),
+    files: Vec<(PathBuf, Option<Vec<u8>>)>,
+    /// The folders of those files that do not exist.
+    no_folders: BTreeSet<PathBuf>,
+}
+
+impl Before {
+    fn read(repo: &Repository, root: &Path, paths: &BTreeSet<PathBuf>) -> std::io::Result<Self> {
+        let index = repo.path().join("index");
+        let index = (index.clone(), file_contents(&index)?);
+        let mut files = Vec::new();
+        let mut no_folders = BTreeSet::new();
+        for path in paths {
+            let file = root.join(path);
+            files.push((file.clone(), file_contents(&file)?));
+            let folders = file.ancestors().skip(1).take_while(|folder| *folder != root);
+            no_folders.extend(folders.filter(|folder| !folder.is_dir()).map(Path::to_path_buf));
+        }
+        Ok(Self { index, files, no_folders })
+    }
+
+    /// Makes the disk as it was. Returns what could not be put back.
+    fn put_back(&self) -> Vec<String> {
+        let mut left = Vec::new();
+        // What was not there goes first: a file can have taken a folder's
+        // name, or a folder a file's.
+        for (file, _) in self.files.iter().filter(|(_, was)| was.is_none()) {
+            left.extend(put_back_file(file, None).err().map(|e| format!("the files: {e}")));
+        }
+        for folder in self.no_folders.iter().rev() {
+            // Fails if something else is in it by now, which stays.
+            let _ = std::fs::remove_dir(folder);
+        }
+        for (file, was) in self.files.iter().filter(|(_, was)| was.is_some()) {
+            left.extend(put_back_file(file, was.as_deref()).err().map(|e| format!("the files: {e}")));
+        }
+        let (index, was) = &self.index;
+        left.extend(put_back_file(index, was.as_deref()).err().map(|e| format!("the index: {e}")));
+        left
+    }
+}
+
+/// What the file at `path` holds; `None` if there is none, or a folder.
+fn file_contents(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::symlink_metadata(path) {
+        Ok(found) if found.is_file() => std::fs::read(path).map(Some),
+        Ok(found) if found.is_dir() => Ok(None),
+        Ok(_) => Err(std::io::Error::other("a link is in the way")),
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn put_back_file(path: &Path, was: Option<&[u8]>) -> std::io::Result<()> {
+    if file_contents(path)?.as_deref() == was {
+        return Ok(());
+    }
+    let Some(bytes) = was else {
+        return std::fs::remove_file(path);
+    };
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    std::fs::write(path, bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::lock::StoreDirs;
+    use crate::sync::OpenStore;
+
+    const BRANCH: &str = "refs/heads/main";
+
+    /// Every file and folder (`None`) of the working copy.
+    fn on_disk(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+        let mut found = BTreeMap::new();
+        let mut folders = vec![root.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for child in std::fs::read_dir(folder).unwrap() {
+                let path = child.unwrap().path();
+                let name = path.strip_prefix(root).unwrap().to_path_buf();
+                if name == Path::new(".git") {
+                    continue;
+                }
+                let is_folder = path.is_dir();
+                found.insert(name, (!is_folder).then(|| std::fs::read(&path).unwrap()));
+                if is_folder {
+                    folders.push(path);
+                }
+            }
+        }
+        found
+    }
+
+    fn commit(repo: &Repository, files: &[(&str, &str)]) -> Oid {
+        let mut index = git2::Index::new().unwrap();
+        for (path, contents) in files {
+            let blob = repo.blob(contents.as_bytes()).unwrap();
+            index.add(&index_entry(path, blob, FileMode::Blob.into())).unwrap();
+        }
+        let tree = repo.find_tree(index.write_tree_to(repo).unwrap()).unwrap();
+        let by = Signature::now("t", "t@example.com").unwrap();
+        repo.commit(None, &by, &by, "x", &tree, &[]).unwrap()
+    }
+
+    #[test]
+    fn the_branch_moves_with_its_files_or_nothing_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = StoreDirs::new(dir.path());
+        let store = OpenStore { dirs: dirs.clone(), repo: guard::init(dirs.repo_dir()).unwrap() };
+        let repo = &store.repo;
+        let commits = [
+            commit(repo, &[("a.gpg", "1"), ("a-b.gpg", "1"), ("a/x.gpg", "1"), ("folder", "a file"), ("file/x.gpg", "1"), ("[a]*.gpg", "1")]),
+            // `folder` and `file` change places; `*` is a name, not a pattern.
+            commit(repo, &[("a.gpg", "2"), ("a-b.gpg", "1"), ("new/er/x.gpg", "2"), ("folder/x.gpg", "2"), ("file", "a file"), ("*", "2")]),
+            commit(repo, &[("a-b.gpg", "1")]),
+            commit(repo, &[]),
+        ];
+        let start = repo.find_commit(commits[0]).unwrap();
+        repo.reference(BRANCH, start.id(), true, "start").unwrap();
+        repo.set_head(BRANCH).unwrap();
+        repo.checkout_tree(start.as_object(), Some(&mut guard::checkout())).unwrap();
+        let held = dirs.exclusive().unwrap();
+        let index = || std::fs::read(repo.path().join("index")).unwrap();
+
+        let mut at = commits[0];
+        let order = [1, 0, 2, 1, 2, 0, 3, 1, 3, 0].map(|n| commits[n]);
+        let moves = order.map(|to| (to, WorkingCopy::Clean)).into_iter().chain(order.map(|to| (to, WorkingCopy::MayHoldChanges)));
+        for (to, copy) in moves {
+            let before = (on_disk(dirs.repo_dir()), index());
+            // Refused after the files and the branch have moved.
+            let refused = Some(("not a ref..", to));
+            assert!(move_branch(&held, &store, copy, BRANCH, at, to, refused, "test").is_err());
+            assert_eq!((on_disk(dirs.repo_dir()), index()), before, "{at} -> {to}");
+            assert_eq!(repo.refname_to_id(BRANCH).unwrap(), at);
+
+            assert!(move_branch(&held, &store, copy, BRANCH, at, to, None, "test").is_ok());
+            assert_eq!(repo.refname_to_id(BRANCH).unwrap(), to);
+            ensure_clean(repo).unwrap();
+            at = to;
+        }
     }
 }

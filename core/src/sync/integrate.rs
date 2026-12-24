@@ -17,7 +17,7 @@ use std::path::Path;
 use git2::{Oid, Repository};
 
 use super::guard::{self, check_commit};
-use super::history::{KeptBoth, PawCommit, Replay, ReplayNotes, commits_between, ensure_clean, move_branch, paw_commits};
+use super::history::{KeptBoth, PawCommit, Replay, ReplayNotes, commits_between, WorkingCopy, ensure_clean, move_branch, paw_commits};
 use super::{OpenStore, SyncError, current_branch, git_err};
 use crate::fault::Fault;
 use crate::files::refs;
@@ -273,7 +273,7 @@ fn land(
     let tip = replay.tip();
     report.note(replay.notes);
     report.note_entries(repo, tips.head, tip)?;
-    move_branch(held, store, &tips.branch, tips.head, tip, Some((&tips.seen_ref, remote)), why)?;
+    move_branch(held, store, WorkingCopy::Clean, &tips.branch, tips.head, tip, Some((&tips.seen_ref, remote)), why)?;
     Ok(report)
 }
 
