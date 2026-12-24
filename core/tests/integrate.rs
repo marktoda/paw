@@ -576,6 +576,20 @@ fn a_change_to_a_gpg_id_is_reported_with_both_versions() {
 }
 
 #[test]
+fn a_gpg_id_in_a_hidden_folder_is_reported_too() {
+    let w = world();
+    desktop_write(&w, ".private/.gpg-id", "CCCC3333\n");
+
+    let report = integrated(&w);
+
+    // `pass` can keep entries there, though paw does not show them.
+    assert_eq!(
+        report.recipients_changed,
+        [RecipientsChange { path: ".private/.gpg-id".into(), before: vec![], after: vec!["CCCC3333".into()] }]
+    );
+}
+
+#[test]
 fn a_gpg_id_that_is_not_utf8_is_reported_as_far_as_it_reads() {
     let w = world();
     std::fs::write(w.desktop.path().join(".gpg-id"), b"AAAA1111\nBBBB\xff2222\n").unwrap();
