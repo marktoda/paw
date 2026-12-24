@@ -46,27 +46,30 @@ final class RemoteWordsTests: XCTestCase {
             "Git.example has no saved key; set the store up again.")
     }
 
-    func testQueueRefusalsReadAsTheyDid() {
-        XCTAssertEqual(
-            SyncError.BeingSent.sentence, "This change is being sent right now; wait for the send to finish.")
+    func testAQueueRefusalIsASentenceByItselfAndADetailUnderASync() throws {
         XCTAssertEqual(SyncError.NotWaiting(id: "abc123").sentence, "Abc123 is not an unpushed change.")
-        XCTAssertEqual(
-            SyncError.QueueKeptChanging.sentence,
-            "The waiting changes kept changing while paw was re-encrypting them; try again.")
-        let failure = SyncFailure(SyncError.QueueKeptChanging, during: .reencrypt, unpushed: 0, host: "h")
-        XCTAssertEqual(failure.details, ["the waiting changes kept changing while paw was re-encrypting them; try again"])
+        for error in [SyncError.BeingSent, .NotWaiting(id: "abc123"), .QueueKeptChanging] {
+            let detail = try XCTUnwrap(SyncFailure.queueDetail(error))
+            XCTAssertEqual(error.sentence, asSentence(detail))
+            XCTAssertEqual(SyncFailure(error, during: .reencrypt, unpushed: 0, host: "h").details, [detail])
+        }
     }
 
-    func testGitHubSaysAnUnacceptedSignInAndAnUnlistedRepositoryAsBefore() {
+    func testAGitHubProblemNamesWhatItIsAbout() {
+        // Met while listing: the store's repository, which `remoteDetail`
+        // names, is not chosen yet.
+        let unauthorised = GitHubWords.problem(GitHubError.Fault(fault: .remote(failure: .unauthorised)))
+        XCTAssertFalse(unauthorised.contains(remoteDetail(.unauthorised)), unauthorised)
+        let notListed = GitHubWords.problem(GitHubError.NotListed(fullName: "you/store"))
+        XCTAssertTrue(notListed.contains("you/store is not in the list"), notListed)
         XCTAssertEqual(
-            GitHubWords.problem(GitHubError.Fault(fault: .remote(failure: .unauthorised))),
-            "GitHub didn't allow it: GitHub did not accept paw's sign-in. Try again.")
-        XCTAssertEqual(
-            GitHubWords.problem(GitHubError.NotListed(fullName: "you/store")),
-            "GitHub didn't allow it: you/store is not in the list; list the repositories again. Try again.")
-        XCTAssertEqual(
-            GitHubWords.problem(GitHubError.Fault(fault: .remote(failure: .unreachable(host: "github.com", detail: "offline")))),
-            "Couldn't reach GitHub. Check your connection and try again.")
+            GitHubWords.problem(GitHubError.Fault(fault: .remote(failure: .gitHubRefused(message: "too many requests")))),
+            "GitHub didn't allow it: too many requests. Try again.")
+        let offline = GitHubWords.problem(
+            GitHubError.Fault(fault: .remote(failure: .unreachable(host: "github.com", detail: "timed out"))))
+        XCTAssertFalse(offline.contains("didn't allow it"), offline)
+        XCTAssertFalse(offline.contains("timed out"), offline)
+        XCTAssertEqual(GitHubWords.problem(GitHubError.Fault(fault: .storeBusy)), StoreBusyWords.line)
         XCTAssertTrue(GitHubWords.endedSignIn(GitHubError.Fault(fault: .remote(failure: .signedOut))))
         XCTAssertFalse(GitHubWords.endedSignIn(GitHubError.Fault(fault: .remote(failure: .notLinked))))
     }

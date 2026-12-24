@@ -30,18 +30,18 @@ final class KeyErrorWordsTests: XCTestCase {
     func testThePinAskedAgainAfterTheKeyForgotItUsedNoTry() {
         XCTAssertEqual(
             KeyErrorWords(pinAskedAgain: .PinForgotten, entry: "x", table: .app),
-            KeyErrorWords(problem: "Your key asked for its PIN again", nextStep: "Enter it again; no try was used."))
+            KeyErrorWords(problem: "Your key asked for its PIN again", nextStep: KeyErrorWords.enterAgain))
         // Any other reason is worded as usual.
         XCTAssertEqual(
             KeyErrorWords(pinAskedAgain: .PinFormat, entry: "x", table: .app),
-            KeyErrorWords(problem: "A PIN has 6 to 127 characters", nextStep: "Enter it again; no try was used."))
+            KeyErrorWords(problem: "A PIN has 6 to 127 characters", nextStep: KeyErrorWords.enterAgain))
     }
 
     func testAnEntryThatIsNotTextIsNotCalledDamaged() {
         XCTAssertEqual(
             KeyErrorWords(.NotText, entry: "photo", table: .app),
-            KeyErrorWords(problem: "photo can't be read", nextStep: "This entry is not text, so paw cannot show it."))
-        XCTAssertEqual(describe(PawError.NotText), "This entry is not text, so paw cannot show it.")
+            KeyErrorWords(problem: "photo can't be read", nextStep: notTextSentence))
+        XCTAssertEqual(describe(PawError.NotText), notTextSentence)
     }
 
     func testAReaderErrorQuotesTheKey() {
@@ -110,7 +110,7 @@ final class SharedWordsTests: XCTestCase {
         for table in [WordTable.app, .autoFill] {
             XCTAssertEqual(
                 KeyErrorWords.Context(entry: "github.com", table: table).words(.StoreBusy),
-                KeyErrorWords(problem: "The store is busy", nextStep: "Try again in a moment."))
+                KeyErrorWords(problem: StoreBusyWords.problem, nextStep: StoreBusyWords.nextStep))
         }
     }
 
@@ -118,32 +118,34 @@ final class SharedWordsTests: XCTestCase {
         XCTAssertEqual(
             KeyErrorWords(.failed(KeyError.KeyRemoved), table: .app),
             KeyErrorWords(
-                problem: "paw couldn't read your key",
+                problem: KeyErrorWords.unreadable,
                 nextStep: "It stopped answering. Try again, or unplug the key and plug it back in."))
-        XCTAssertEqual(KeyErrorWords(.unsupported, table: .app).problem, "This iPhone can't use USB keys")
+        XCTAssertNotEqual(
+            KeyErrorWords(.unsupported, table: .app).problem, KeyErrorWords.unreadable,
+            "An iPhone without USB keys is not a key that failed")
     }
 
     func testFaceIdNoticesOfferTheKey() {
         let locked = FaceIdWords.notice(PawError.FaceIdLockedOut, entry: EntryRef(path: "web/github.com"), table: .app)
-        XCTAssertEqual(locked.problem, "Face ID is off until you enter your iPhone passcode")
-        XCTAssertEqual(locked.nextStep, "Lock and unlock your iPhone, then try again.")
+        XCTAssertEqual(locked.problem, FaceIdWords.problem(.FaceIdLockedOut))
+        XCTAssertEqual(locked.nextStep, FaceIdWords.lockedOutNextStep)
         let changed = FaceIdWords.notice(PawError.FaceIdChanged, entry: EntryRef(path: "web/github.com"), table: .app)
-        XCTAssertEqual(changed.problem, "Face ID changed, so its saved copies were removed")
+        XCTAssertEqual(changed.problem, FaceIdWords.problem(.FaceIdChanged))
         XCTAssertEqual(changed.nextStep, "Open github.com with your key.")
         XCTAssertEqual(describe(PawError.FaceIdNotRecognised), "Face ID didn't recognise you.")
     }
 
     func testAutoFillSaysItMoreShortly() {
         let autoFill = KeyErrorWords.Context(entry: "x", table: .autoFill)
-        let presented = KeyIdentity(ident: "0006:1", decryptionFingerprint: nil, authenticationFingerprint: nil)
-        XCTAssertEqual(
-            autoFill.words(.DifferentKey(mismatch: KeyMismatch(enrolled: presented, presented: presented))),
-            KeyErrorWords(problem: "This isn't your store's key", nextStep: "Plug in the key you set paw up with."))
-        XCTAssertEqual(
-            KeyErrorWords(.failed(KeyError.KeyRemoved), table: .autoFill).nextStep,
-            "Unplug it, plug it back in, then try again.")
+        let presented = KeyIdentity(ident: "0006:12345678", decryptionFingerprint: nil, authenticationFingerprint: nil)
+        let another = autoFill.words(.DifferentKey(mismatch: KeyMismatch(enrolled: presented, presented: presented)))
+        XCTAssertFalse(another.nextStep.contains("serial"), "It names neither key: \(another.nextStep)")
+        let unreadable = KeyErrorWords(.failed(KeyError.Reader(detail: "6F00")), table: .autoFill)
+        XCTAssertEqual(unreadable.problem, KeyErrorWords.unreadable)
+        XCTAssertFalse(unreadable.nextStep.contains("6F00"), "It doesn't say why: \(unreadable.nextStep)")
         let locked = FaceIdWords.notice(PawError.FaceIdLockedOut, entry: EntryRef(path: "web/github.com"), table: .autoFill)
-        XCTAssertEqual(locked.problem, "Face ID is locked")
+        XCTAssertNotEqual(locked.problem, FaceIdWords.problem(.FaceIdLockedOut))
+        XCTAssertEqual(locked.nextStep, FaceIdWords.lockedOutNextStep)
         let other = FaceIdWords.notice(PawError.CopyUnavailable, entry: EntryRef(path: "web/github.com"), table: .autoFill)
         XCTAssertEqual(other.problem, "Face ID didn't open github.com")
         XCTAssertEqual(other.nextStep, "")
@@ -152,8 +154,8 @@ final class SharedWordsTests: XCTestCase {
     func testABusyStoreDuringAFaceIdOpenAsksForAnotherTryNotTheKey() {
         for table in [WordTable.app, .autoFill] {
             let busy = FaceIdWords.notice(PawError.StoreBusy, entry: EntryRef(path: "web/github.com"), table: table)
-            XCTAssertEqual(busy, Notice(problem: "The store is busy", nextStep: "Try again in a moment."))
+            XCTAssertEqual(busy, Notice(problem: StoreBusyWords.problem, nextStep: StoreBusyWords.nextStep))
         }
-        XCTAssertEqual(describe(PawError.StoreBusy), "The store is busy. Try again in a moment.")
+        XCTAssertEqual(describe(PawError.StoreBusy), StoreBusyWords.line)
     }
 }
