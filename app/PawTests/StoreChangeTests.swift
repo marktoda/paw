@@ -19,7 +19,7 @@ final class StoreChangeTests: XCTestCase {
 
         // Made on the queue alone, the discard still reaches them all.
         let change = try XCTUnwrap(queue.unpushed.first)
-        XCTAssertTrue(queue.discard(change.id))
+        try queue.discard(change.id)
         XCTAssertTrue(queue.unpushed.isEmpty)
         XCTAssertFalse(model.storeSession.live.search("heard").contains { $0.entry.path == "web/heard.example" })
         sync.pillTapped()
@@ -142,5 +142,30 @@ final class StoreChangeTests: XCTestCase {
         XCTAssertNotNil(model.store.entry(path: "web/github.com"), "Back")
         XCTAssertTrue(queue.unpushed.isEmpty)
         XCTAssertEqual(model.toast?.text, "github.com is back.")
+    }
+
+    func testAChangeTheQueueRefusesIsThrownToItsCallerAndIsNotAReadProblem() async throws {
+        let fixture = try Fixture()
+        let model = fixture.model
+        let edits = model.storeSession.edits
+        let queue = try XCTUnwrap(edits.queue)
+        XCTAssertThrowsError(try queue.discard("no such change")) { error in
+            guard case .NotWaiting? = error as? SyncError else { return XCTFail("\(error)") }
+        }
+
+        let opened = await fixture.open("web/github.com")
+        let id = try XCTUnwrap(opened)
+        edits.delete(try XCTUnwrap(model.session(id)))
+        let offer = try XCTUnwrap(edits.undoOffer)
+        // Not paw's: the core changes nothing over it.
+        let stray = URL(fileURLWithPath: model.storeSession.live.repoDir).appendingPathComponent("stray.gpg")
+        try Data("stray".utf8).write(to: stray)
+        model.toast = nil
+        edits.undo(offer)
+        XCTAssertNil(model.toast)
+        XCTAssertEqual(model.notice?.problem, "Not undone")
+        XCTAssertEqual(model.notice?.nextStep.contains("stray.gpg"), true)
+        XCTAssertEqual(queue.unpushed.count, 1)
+        XCTAssertNil(queue.problem)
     }
 }

@@ -318,7 +318,7 @@ final class AppModel {
     private func storeChanged(_ changed: StoreChanged) {
         let renamed: StoreChange.Renamed?
         switch changed.change {
-        case .wrote(_, let rename):
+        case .wrote(let rename):
             renamed = rename
         case .synced, .reencrypted:
             renamed = nil
