@@ -12,9 +12,11 @@ final class StoreRootModel {
         case home(AppModel)
         /// The store on this iPhone could not be opened: the raw error for
         /// "Details", the changes that setting up again would lose (`nil`
-        /// when they can't be counted), whether it was only busy, and
-        /// whether the iPhone may only have been locked.
-        case failed(detail: String, unpushed: Int?, busy: Bool, mayBeLocked: Bool)
+        /// when they can't be counted), and whether the iPhone may only have
+        /// been locked.
+        case failed(detail: String, unpushed: Int?, mayBeLocked: Bool)
+        /// Another part of paw held the store for too long. Nothing is wrong.
+        case busy
         /// The store could not be read while the iPhone is locked: iOS
         /// launched paw in the background, or the phone locked mid-open.
         /// Nothing is wrong; it opens again once the phone is unlocked.
@@ -64,7 +66,7 @@ final class StoreRootModel {
     /// phone is unlocked, or when paw comes to the front.
     func retryAfterUnlock() {
         switch phase {
-        case .failed, .waitingForUnlock: route()
+        case .failed, .busy, .waitingForUnlock: route()
         case .setup, .home: break
         }
     }
@@ -76,10 +78,10 @@ final class StoreRootModel {
         gitHub = GitHubSignInSource.access(stateDir: base.location.stateDir)
         do {
             if let refused = platform.protectedDataRefusal() { throw refused }
-            let setup = try Setup.open(stateDir: base.location.stateDir.path)
-            if case .done = setup.state() {
+            if base.location.isSetUp {
                 openHome()
             } else {
+                let setup = try Setup.open(stateDir: base.location.stateDir.path)
                 phase = .setup(makeSetup(setup, base))
             }
         } catch {
@@ -114,9 +116,13 @@ final class StoreRootModel {
     }
 
     private func showFailure(_ error: Error, detail: String) {
+        guard !isStoreBusy(error) else {
+            phase = .busy
+            return
+        }
         let stateDir = reachableLocation?.stateDir
         phase = .failed(
-            detail: detail, unpushed: Self.unpushed(stateDir: stateDir), busy: isStoreBusy(error),
+            detail: detail, unpushed: Self.unpushed(stateDir: stateDir),
             mayBeLocked: ProtectedData.mayBeLocked(error, stateDir: stateDir))
     }
 
@@ -270,10 +276,12 @@ private struct StoreRootContent: View {
                 SetupFlowView(model: model, gitHub: root.gitHub)
             case .home(let model):
                 RootView(model: model)
-            case .failed(let detail, let unpushed, let busy, let mayBeLocked):
+            case .failed(let detail, let unpushed, let mayBeLocked):
                 StoreProblemView(
-                    detail: detail, unpushed: unpushed, busy: busy, mayBeLocked: mayBeLocked,
+                    detail: detail, unpushed: unpushed, mayBeLocked: mayBeLocked,
                     retry: { root.route() }, startOver: { root.startOver() })
+            case .busy:
+                StoreBusyView(retry: { root.route() })
             case .waitingForUnlock:
                 WaitingForUnlockView()
             }
@@ -330,6 +338,36 @@ private struct WaitingForUnlockView: View {
     }
 }
 
+/// The store is busy: this waits and tries again, and never offers to delete
+/// anything.
+private struct StoreBusyView: View {
+    let retry: () -> Void
+
+    var body: some View {
+        VStack(spacing: PawMetrics.Spacing.l) {
+            ProgressView()
+            Text(StoreBusyWords.line)
+                .font(PawFont.subheadline)
+                .foregroundStyle(PawColor.labelSecondary)
+            Button("Try again", action: retry)
+                .buttonStyle(.pawSecondary)
+                .accessibilityIdentifier("store-retry")
+        }
+        .padding(PawMetrics.Spacing.l)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(PawColor.bg.ignoresSafeArea())
+        .accessibilityIdentifier("store-busy")
+        .task {
+            // Leaving this screen cancels the task, which ends the loop.
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if Task.isCancelled { break }
+                retry()
+            }
+        }
+    }
+}
+
 /// The store could not be opened. Say what happened in words, keep the
 /// library's text under Details, and offer the ways out: try again, or set
 /// up again after an inline confirmation that says what would be lost.
@@ -338,9 +376,6 @@ private struct StoreProblemView: View {
     /// Changes saved on this iPhone and not sent: lost by setting up again.
     /// `nil` when they couldn't be counted.
     let unpushed: Int?
-    /// Another part of paw held the store for too long. Nothing is broken, so
-    /// this never offers to delete anything: it waits and tries again.
-    let busy: Bool
     /// The phone may only have been locked. The store is probably fine, so
     /// this never offers to delete it either.
     let mayBeLocked: Bool
@@ -350,34 +385,6 @@ private struct StoreProblemView: View {
     @State private var confirming = false
 
     var body: some View {
-        if busy {
-            VStack(spacing: PawMetrics.Spacing.l) {
-                ProgressView()
-                Text(StoreBusyWords.line)
-                    .font(PawFont.subheadline)
-                    .foregroundStyle(PawColor.labelSecondary)
-                Button("Try again", action: retry)
-                    .buttonStyle(.pawSecondary)
-                    .accessibilityIdentifier("store-retry")
-            }
-            .padding(PawMetrics.Spacing.l)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(PawColor.bg.ignoresSafeArea())
-            .accessibilityIdentifier("store-busy")
-            .task {
-                // Leaving this screen cancels the task, which ends the loop.
-                while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                    if Task.isCancelled { break }
-                    retry()
-                }
-            }
-        } else {
-            problemBody
-        }
-    }
-
-    private var problemBody: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: PawMetrics.Spacing.l) {
                 ErrorRow(
