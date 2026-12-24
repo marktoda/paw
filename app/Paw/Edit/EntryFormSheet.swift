@@ -149,7 +149,7 @@ private struct EntryFormView: View {
     private var nameSection: some View {
         Section {
             FormTextRow(
-                label: "Name", prompt: "Required, e.g. github.com", text: form.binding(\.name, field: .name),
+                label: "Name", prompt: "Required, e.g. github.com", text: form.binding(\.texts.name, field: .name),
                 identifier: "form-name", problem: form.shownProblem(.name))
                 .focused($focus, equals: .name)
                 .submitLabel(.next)
@@ -239,7 +239,7 @@ private struct EntryFormView: View {
     private var loginSection: some View {
         Section {
             FormTextRow(
-                label: "Username", prompt: "Optional", text: form.binding(\.username, field: .username),
+                label: "Username", prompt: "Optional", text: form.binding(\.texts.username, field: .username),
                 identifier: "form-username", problem: form.shownProblem(.username))
                 .focused($focus, equals: .username)
                 .submitLabel(.next)
@@ -296,7 +296,7 @@ private struct EntryFormView: View {
         Section {
             FormTextRow(
                 label: "Website", prompt: "e.g. https://github.com/login",
-                text: form.binding(\.website, field: .website),
+                text: form.binding(\.texts.website, field: .website),
                 identifier: "form-website", problem: form.shownProblem(.website), keyboard: .URL)
                 .focused($focus, equals: .website)
         } footer: {
@@ -383,7 +383,7 @@ private struct EntryFormView: View {
 
     private var notesSection: some View {
         Section {
-            TextField("Optional", text: form.binding(\.notes, field: .notes), axis: .vertical)
+            TextField("Optional", text: form.binding(\.texts.notes, field: .notes), axis: .vertical)
                 .font(PawFont.body)
                 .lineLimit(3...12)
                 .focused($focus, equals: .notes)
@@ -498,10 +498,10 @@ private struct PasswordEditRow: View {
                     .accessibilityHidden(true)
                 Group {
                     if form.showsPassword {
-                        TextField("Type one or generate it", text: form.binding(\.password, field: .password), axis: .vertical)
+                        TextField("Type one or generate it", text: form.binding(\.texts.password, field: .password), axis: .vertical)
                             .font(PawFont.password)
                     } else {
-                        SecureField("Type one or generate it", text: form.binding(\.password, field: .password))
+                        SecureField("Type one or generate it", text: form.binding(\.texts.password, field: .password))
                             .font(PawFont.body)
                     }
                 }

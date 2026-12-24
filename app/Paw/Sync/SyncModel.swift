@@ -178,7 +178,11 @@ final class SyncModel {
         switch changed.change {
         case .synced(let report?, let replaced):
             summarise(report, origin: replaced ? .replaced : .sync, store: changed.store)
-        case .wrote, .recipientsAccepted, .synced(nil, _), .reencrypted:
+        case .wrote:
+            // The change it is about may be gone. If not, the next sync
+            // says so again.
+            if failure?.kind == .nameTaken { failure = nil }
+        case .recipientsAccepted, .synced(nil, _), .reencrypted:
             break
         }
         recomputeLocal()

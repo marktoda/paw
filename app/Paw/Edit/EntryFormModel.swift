@@ -162,13 +162,13 @@ final class EntryFormModel {
 
     // MARK: Typing
 
-    func binding(_ keyPath: WritableKeyPath<Texts, String>, field: Field) -> Binding<String> {
+    func binding(_ keyPath: ReferenceWritableKeyPath<EntryFormModel, String>, field: Field) -> Binding<String> {
         Binding(
-            get: { self.texts[keyPath: keyPath] },
+            get: { self[keyPath: keyPath] },
             set: { value in
                 // A field can be set to what it holds as it gains focus.
-                guard value != self.texts[keyPath: keyPath] else { return }
-                self.texts[keyPath: keyPath] = value
+                guard value != self[keyPath: keyPath] else { return }
+                self[keyPath: keyPath] = value
                 self.touched.insert(field)
                 self.changed()
             })

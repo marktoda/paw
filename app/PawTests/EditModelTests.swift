@@ -52,7 +52,7 @@ final class EditModelTests: XCTestCase {
         let (fixture, session, form) = try await editing("web/github.com")
         form.generate()
         let made = form.texts.password
-        let password = form.binding(\.password, field: .password)
+        let password = form.binding(\.texts.password, field: .password)
         password.wrappedValue = made + "x"
         password.wrappedValue = made
 
@@ -62,8 +62,8 @@ final class EditModelTests: XCTestCase {
     func testTheOldPasswordPastedBackOverAGeneratedOneStays() async throws {
         let (fixture, session, form) = try await editing("web/github.com")
         form.generate()
-        form.binding(\.password, field: .password).wrappedValue = Fixture.githubPassword
-        form.binding(\.username, field: .username).wrappedValue = "someone-else"
+        form.binding(\.texts.password, field: .password).wrappedValue = Fixture.githubPassword
+        form.binding(\.texts.username, field: .username).wrappedValue = "someone-else"
 
         XCTAssertEqual(try savedPassword(form, session, fixture), Fixture.githubPassword)
     }

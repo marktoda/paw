@@ -34,7 +34,7 @@ final class StoreChangeTests: XCTestCase {
         let model = fixture.model
         let edits = model.storeSession.edits
         let form = edits.addForm(folder: "web")
-        form.binding(\.name, field: .name).wrappedValue = "late.example"
+        form.binding(\.texts.name, field: .name).wrappedValue = "late.example"
         XCTAssertNil(form.problem(for: .name))
 
         try await fixture.add("late.example", folder: "web")

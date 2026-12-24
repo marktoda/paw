@@ -124,6 +124,23 @@ final class SyncModelTests: XCTestCase {
         XCTAssertEqual(sync.pillState, .failed("Not sent \u{00B7} refused"))
     }
 
+    func testAWaitingChangeWhoseNameTheServerTookIsNamedUntilItIsDiscarded() async throws {
+        let fixture = try Fixture()
+        let sync = try syncModel(fixture)
+        try await fixture.add("Forum.example", folder: "web")
+        _ = try SimRemoteHandle.shared.apply(.add)
+
+        sync.check()
+        await passPin(sync)
+        await waitForTheEnd(sync)
+        XCTAssertEqual(sync.failure?.kind, .nameTaken)
+        XCTAssertTrue(sync.failure?.details.first?.contains("web/Forum.example") == true, "\(sync.failure?.details ?? [])")
+        XCTAssertEqual(sync.queue.unpushed.count, 1)
+
+        try sync.queue.discardAll()
+        XCTAssertNil(sync.failure)
+    }
+
     func testCheckingNamesWhatAnotherComputerAdded() async throws {
         let fixture = try Fixture()
         let model = fixture.model
