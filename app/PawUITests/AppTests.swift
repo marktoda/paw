@@ -121,7 +121,6 @@ final class AppTests: PawUITestCase {
 
     // MARK: Face ID
 
-    /// The largest size before the bar stacks: "Lock" stays beside the time.
     /// At an accessibility text size the Face ID bar's Lock goes under its
     /// text, and the add form's rows stay on screen without running into
     /// each other. Frames, not labels: a label reads the same however it
