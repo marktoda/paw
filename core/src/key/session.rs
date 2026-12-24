@@ -386,7 +386,7 @@ impl KeySession {
             std::thread::Builder::new().name("paw-card-forget".into()).spawn(move || session.deverify_and_release())
         });
         if !matches!(spawned, Some(Ok(_))) {
-            // No thread: the next card job de-verifies first.
+            // No thread: the next card job de-verifies when it ends.
             let mut state = self.lock();
             state.deverify_pending = true;
             state.card_busy = false;

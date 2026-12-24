@@ -292,7 +292,7 @@ Toolbar: **Edit**, and a menu with Rename or Move, "Always ask for my key", "For
 - An edit, a rename or a move re-seals the entry's Face ID copy for the time it had left. A new entry gets a copy for the usual length.
 - Who paw may encrypt to, and how a `.gpg-id` change is accepted, is in 3.7. A folder whose list changed refuses saving with `RecipientsChanged` (old and new lines) until it is accepted.
 - Names are checked for collisions ignoring letter case and Unicode normalisation, as APFS does.
-- The generator takes a policy; the button uses the fixed default (20 characters, all four classes, a conservative symbol set, look-alikes left out). There is no word mode: no word list with a clear licence is embedded yet.
+- The generator takes a policy. The form starts with the default (20 characters, all four classes, a conservative symbol set, look-alikes left out) and can change the length, symbols and look-alikes. There is no word mode: no word list with a clear licence is embedded yet.
 
 ### 2.9 Sync
 
