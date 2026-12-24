@@ -68,8 +68,8 @@ pub struct Saved {
     pub previous: Option<String>,
     /// The commits made, oldest first: none if nothing changed.
     pub commits: Vec<String>,
-    /// The entry as saved, open. `None` for a rename or move.
-    pub opened: Option<Arc<OpenedEntry>>,
+    /// The entry as saved, open.
+    pub opened: Arc<OpenedEntry>,
     /// Until when the entry can be opened by Face ID, if it has a copy.
     pub face_id_until_ms: Option<i64>,
     pub follow_up_failures: Vec<FollowUpFailure>,
@@ -237,7 +237,7 @@ impl WriteStore {
             })
         });
         Ok(Saved {
-            opened: Some(OpenedEntry::new(&entry, doc, content_id)),
+            opened: OpenedEntry::new(&entry, doc, content_id),
             entry,
             previous,
             commits,

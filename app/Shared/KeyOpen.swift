@@ -15,6 +15,8 @@ struct KeyOpen {
     struct Opened {
         /// Open until closed: whoever takes it closes it.
         let entry: OpenedEntry
+        /// Until when it opens with Face ID; `nil` if no copy was kept.
+        let faceIdUntilMs: Int64?
         /// Why the copy that was asked for wasn't kept.
         let copyFailed: PawError?
     }
@@ -45,8 +47,8 @@ struct KeyOpen {
             },
             ended: { end in
                 switch end {
-                case .done(.opened(let open, _, let copyFailed)):
-                    return opened(Opened(entry: open, copyFailed: copyFailed))
+                case .done(.opened(let open, let until, let copyFailed)):
+                    return opened(Opened(entry: open, faceIdUntilMs: until, copyFailed: copyFailed))
                 case .failed(let error):
                     return failed(error)
                 default:

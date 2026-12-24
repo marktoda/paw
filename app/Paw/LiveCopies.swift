@@ -15,8 +15,6 @@ final class LiveCopies {
     /// Opening with the key keeps a copy (Settings › Face ID). The core
     /// keeps it beside the copies, so the AutoFill extension honours it too.
     private(set) var enabled = false
-    /// The last read of the list failed, so an empty `list` says nothing.
-    private var unread = false
     /// After each read of the list.
     let listed = Signal<Void>()
 
@@ -33,12 +31,6 @@ final class LiveCopies {
 
     func copy(of entry: String) -> LiveCopy? {
         list.first { $0.entry == entry }
-    }
-
-    /// Whether `entry` must be taken to have a copy: it has one, or the
-    /// list can't be read. An open entry then closes too early, never late.
-    func mayHaveCopy(of entry: String) -> Bool {
-        unread || copy(of: entry) != nil
     }
 
     /// Runs `body` on the copies, then reads them again. What it throws is
@@ -104,11 +96,9 @@ final class LiveCopies {
             enabled = cache.copiesEnabled()
             do {
                 list = try cache.list()
-                unread = false
                 problem = failure.map { describe($0) }
             } catch {
                 list = []
-                unread = true
                 problem = describe(error)
             }
         } else {

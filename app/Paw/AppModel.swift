@@ -20,7 +20,7 @@ enum Route: Hashable {
 /// `entry`; `close()` wipes it when the screen goes away.
 struct OpenSession: Identifiable {
     /// Kept when a save replaces the entry's text, so the screen stays.
-    let id: UUID
+    var id = UUID()
     let ref: EntryRef
     let entry: OpenedEntry
     let view: EntryView
@@ -261,7 +261,8 @@ final class AppModel {
     private func faceIdFinished(_ entry: EntryRef, result: Result<FaceIdOpen, Error>) {
         switch result {
         case .success(.opened(let opened)):
-            show(.entry(entryOpened(opened, of: entry)))
+            // It was read from its copy.
+            show(.entry(entryOpened(opened, of: entry, hadCopy: true)))
         case .success(.needsKey):
             openWithKey(entry)
         case .failure(let error):
@@ -271,22 +272,13 @@ final class AppModel {
 
     /// An entry opened, with the key or with Face ID: a recent one from
     /// now on, and a session, whose id this returns.
-    private func entryOpened(_ opened: OpenedEntry, of entry: EntryRef) -> UUID {
+    private func entryOpened(_ opened: OpenedEntry, of entry: EntryRef, hadCopy: Bool) -> UUID {
         recentPaths.removeAll { $0 == entry.path }
         recentPaths.insert(entry.path, at: 0)
-        // The copies are read again on hearing this.
         storeSession.live.opened.send(EntryOpened(entry: opened, path: entry.path))
-        let id = UUID()
-        addSession(id, ref: entry, entry: opened)
-        return id
-    }
-
-    /// The one place a session is made. The copies must have been read
-    /// since the entry was opened or saved: whether it has one is asked of
-    /// their list.
-    private func addSession(_ id: UUID, ref: EntryRef, entry: OpenedEntry) {
-        sessions[id] = OpenSession(
-            id: id, ref: ref, entry: entry, view: entry.view(), hadCopy: copies.mayHaveCopy(of: ref.path))
+        let session = OpenSession(ref: entry, entry: opened, view: opened.view(), hadCopy: hadCopy)
+        sessions[session.id] = session
+        return session.id
     }
 
     func session(_ id: UUID) -> OpenSession? {
@@ -294,14 +286,15 @@ final class AppModel {
     }
 
     /// A save changed an open entry: the screen shows `entry`, the saved
-    /// text, under the same id, and the text it showed is wiped.
-    private func replaceSession(_ id: UUID, ref: EntryRef, entry: OpenedEntry) {
-        // Gone before the copies are read: a rename has moved its copy, and
-        // the session under the old name would close as one whose copy ended.
-        sessions.removeValue(forKey: id)?.entry.close()
+    /// text, under the same id, and the text it showed is wiped. One that
+    /// had closed under the form is open again.
+    private func replaceSession(_ id: UUID, with saved: Saved) {
+        // A copy the save couldn't seal again still closes the entry.
+        let hadCopy = saved.faceIdUntilMs != nil || sessions[id]?.hadCopy == true
+        sessions[id]?.entry.close()
         closedEntries[id] = nil
-        copies.reread()
-        addSession(id, ref: ref, entry: entry)
+        sessions[id] = OpenSession(
+            id: id, ref: EntryRef(path: saved.entry), entry: saved.opened, view: saved.opened.view(), hadCopy: hadCopy)
     }
 
     /// Closes an open entry on screen: its text is wiped, and its route
@@ -367,11 +360,7 @@ final class AppModel {
         case .notice(let notice): self.notice = notice
         case .settings: showsSettings = true
         case .saved(let id, let saved):
-            if let opened = saved.opened {
-                replaceSession(id, ref: EntryRef(path: saved.entry), entry: opened)
-            } else {
-                leave(.entry(id))
-            }
+            replaceSession(id, with: saved)
         case .deleted(let id):
             leaveDeleted(id)
         }
@@ -514,7 +503,7 @@ extension AppModel {
     /// The entry is open: it is pushed once the sheet has gone. A copy that
     /// was asked for and not kept is said on Home.
     private func opened(_ opened: KeyOpen.Opened, entry: EntryRef) {
-        pendingRoute = .entry(entryOpened(opened.entry, of: entry))
+        pendingRoute = .entry(entryOpened(opened.entry, of: entry, hadCopy: opened.faceIdUntilMs != nil))
         if let error = opened.copyFailed {
             notice = Notice(problem: "Face ID couldn't keep a copy", nextStep: describe(error))
         }
