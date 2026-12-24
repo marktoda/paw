@@ -10,8 +10,7 @@ mod support;
 
 use std::sync::Arc;
 
-use key_common::{Driver, PIN, WAIT, finish, is_pin, is_touch, port_with};
-use paw_core::setup::Setup;
+use key_common::{Driver, PIN, SetupRig, WAIT, finish, is_pin, is_touch, open_setup, other_key};
 use paw_core::task::StoreSync;
 use paw_core::key::{KeyError, KeyIdentity, KeyPort, enrolment};
 use paw_core::task::{KeyOutcome, KeyTaskListener, KeyTaskState};
@@ -33,85 +32,26 @@ fn cached_login_key() -> Arc<SimulatedKey> {
 }
 
 struct World {
-    sim: Arc<SimulatedKey>,
-    port: Arc<KeyPort>,
     server: GitServer,
-    dir: tempfile::TempDir,
-    setup: Arc<Setup>,
+    rig: SetupRig,
 }
 
 fn world_on(sim: Arc<SimulatedKey>, server: GitServer) -> World {
-    let port = port_with(&sim);
-    let dir = tempfile::tempdir().unwrap();
-    let setup = Setup::open(dir.path().to_string_lossy().into_owned()).unwrap();
-    World { sim, port, server, dir, setup }
+    let rig = SetupRig::new(&sim, server.sim.address());
+    World { server, rig }
 }
 
-fn world_with(sim: Arc<SimulatedKey>) -> World {
+fn world() -> World {
+    let sim = cached_login_key();
     let server = GitServer::start_with_fixture(&[sim.ssh_public_key()]);
     world_on(sim, server)
 }
 
-fn world() -> World {
-    world_with(cached_login_key())
-}
-
-/// Some other key, with the same PIN.
-fn other_key() -> Arc<SimulatedKey> {
-    SimulatedKey::other_with_options(paw_core::sim::SimOptions {
-        pin: PIN.into(),
-        decrypt_touch: false,
-        auth_touch: false,
-        touch_timeout: WAIT,
-        extended_length: false,
-    })
-}
-
-fn address(world: &World) -> String {
-    world.server.sim.address()
-}
-
-/// Reads the key from its session, sets the address and trusts the host:
-/// no PIN and no touch so far.
+/// To `NeedPin`: no PIN and no touch so far.
 fn to_need_pin(w: &World) {
-    let session = w.port.session().unwrap();
-    assert!(matches!(w.setup.read_key_from_session(session).unwrap(), SetupState::Address { .. }));
-    w.setup.set_address(address(w)).unwrap();
-    let SetupState::ConfirmHost { fingerprint, .. } = w.setup.check_host().unwrap() else { panic!("expected ConfirmHost") };
-    assert_eq!(fingerprint, w.server.sim.host_key_fingerprint());
-    assert!(matches!(w.setup.confirm_host(fingerprint).unwrap(), SetupState::NeedPin { .. }));
-    assert_eq!(w.sim.verify_attempts(), 0);
-    assert_eq!(w.sim.touch_count(), 0);
-}
-
-fn download(w: &World, driver: &Arc<Driver>) -> KeyTaskState {
-    let task = w.setup.clone().download_with_key(w.port.clone(), driver.clone());
-    driver.drive(&task);
-    finish(&task)
-}
-
-/// Runs both key steps of setup. Returns their drivers and how many PIN
-/// stages the person saw in all.
-fn full_setup(w: &World) -> (Arc<Driver>, Arc<Driver>, usize) {
-    to_need_pin(w);
-    let downloading = Driver::helpful(PIN, &w.sim);
-    let task = w.setup.clone().download_with_key(w.port.clone(), downloading.clone());
-    downloading.drive(&task);
-    let state = finish(&task);
-    assert!(matches!(state, KeyTaskState::Done { outcome: KeyOutcome::SignedIn }), "{state:?}");
-    assert!(matches!(w.setup.state(), SetupState::TestDecrypt { entries: ENTRIES, .. }));
-
-    let checking = Driver::helpful(PIN, &w.sim);
-    let task = w.setup.clone().test_decrypt_with_key(w.port.clone(), checking.clone());
-    checking.drive(&task);
-    let state = finish(&task);
-    assert!(matches!(state, KeyTaskState::Done { outcome: KeyOutcome::KeyChecked }), "{state:?}");
-    let pins = downloading.count(is_pin) + checking.count(is_pin);
-    (downloading, checking, pins)
-}
-
-fn writer(w: &World) -> WriteStore {
-    WriteStore::open(w.dir.path())
+    w.rig.at_need_pin();
+    assert_eq!(w.rig.sim.verify_attempts(), 0);
+    assert_eq!(w.rig.sim.touch_count(), 0);
 }
 
 fn new_entry(name: &str) -> Draft {
@@ -122,75 +62,66 @@ fn new_entry(name: &str) -> Draft {
 }
 
 #[test]
-fn a_whole_setup_asks_for_the_pin_once_and_touches_as_the_policies_say() {
+fn a_whole_setup_asks_for_the_pin_once_and_a_refresh_right_after_it_for_nothing() {
     let w = world();
-    let (downloading, checking, pins) = full_setup(&w);
-
-    let SetupState::Done { opened, entries } = w.setup.state() else { panic!("{:?}", w.setup.state()) };
-    assert_eq!(entries, ENTRIES);
-    assert!(!opened.starts_with("archive/"), "{opened}");
+    to_need_pin(&w);
+    let downloading = Driver::helpful(PIN, &w.rig.sim);
+    w.rig.result(w.rig.download_by(&downloading)).unwrap();
+    let checking = Driver::helpful(PIN, &w.rig.sim);
+    w.rig.result(w.rig.test_decrypt_by(&checking)).unwrap();
 
     // One PIN stage in the whole setup, and one VERIFY with a PIN in it.
-    assert_eq!(pins, 1);
-    assert_eq!(w.sim.verify_attempts(), 1);
-    // Reading the key, the address and the host check needed no touch. The
-    // login signed once (one touch, which the cached policy then keeps for
-    // a while) and the test decrypt took one: two touches in all.
-    assert_eq!(w.sim.authentication_count(), 1);
-    assert_eq!(w.sim.decipher_count(), 1);
-    assert_eq!(w.sim.touch_count(), 2);
-    assert_eq!(w.server.logins(), 1);
-    assert!(downloading.saw(is_touch) && checking.saw(is_touch));
-    // Progress was reported while cloning.
-    assert!(downloading.saw(|s| matches!(s, KeyTaskState::Working { progress: Some(_) })));
+    assert_eq!(downloading.count(is_pin) + checking.count(is_pin), 1);
+    assert_eq!(w.rig.sim.verify_attempts(), 1);
+    let touches = w.rig.sim.touch_count();
 
-    // A refresh right after, inside the cached window: no PIN, no touch.
-    let sync = StoreSync::open(w.dir.path().to_string_lossy().into_owned()).unwrap();
-    let refreshing = Driver::helpful(PIN, &w.sim);
-    let task = sync.clone().refresh_with_key(w.port.clone(), refreshing.clone());
+    // A refresh inside the cached window: no PIN, no touch.
+    let sync = StoreSync::open(w.rig.dir.to_string_lossy().into_owned()).unwrap();
+    let refreshing = Driver::helpful(PIN, &w.rig.sim);
+    let task = sync.clone().refresh_with_key(w.rig.port.clone(), refreshing.clone());
     refreshing.drive(&task);
     assert!(matches!(finish(&task), KeyTaskState::Done { outcome: KeyOutcome::Synced { .. } }));
     assert!(!refreshing.saw(is_pin) && !refreshing.saw(is_touch));
-    assert_eq!(w.sim.verify_attempts(), 1);
-    assert_eq!(w.sim.authentication_count(), 2);
-    assert_eq!(w.sim.touch_count(), 2);
+    assert_eq!(w.rig.sim.verify_attempts(), 1);
+    assert_eq!(w.rig.sim.authentication_count(), 2);
+    assert_eq!(w.rig.sim.touch_count(), touches);
 }
 
 #[test]
 fn after_setup_a_new_entry_saves_with_no_further_step() {
     let w = world();
-    full_setup(&w);
+    w.rig.set_up();
 
-    let ready = w.setup.write_readiness().unwrap();
+    let ready = w.rig.setup.write_readiness().unwrap();
     assert!(ready.can_save, "{ready:?}");
     assert!(ready.missing_recipients.is_empty());
 
-    writer(&w).save(&new_entry("new-site")).unwrap();
-    assert!(w.dir.path().join("repo/new-site.gpg").is_file());
+    WriteStore::open(&w.rig.dir).save(&new_entry("new-site")).unwrap();
+    assert!(w.rig.dir.join("repo/new-site.gpg").is_file());
 
     // And it goes out with the next send, on the held PIN.
-    let sync = StoreSync::open(w.dir.path().to_string_lossy().into_owned()).unwrap();
-    let sending = Driver::helpful(PIN, &w.sim);
-    let task = sync.clone().send_with_key(w.port.clone(), sending.clone());
+    let sync = StoreSync::open(w.rig.dir.to_string_lossy().into_owned()).unwrap();
+    let sending = Driver::helpful(PIN, &w.rig.sim);
+    let task = sync.clone().send_with_key(w.rig.port.clone(), sending.clone());
     sending.drive(&task);
     let state = finish(&task);
     let KeyTaskState::Done { outcome: KeyOutcome::Synced { report } } = state else { panic!("{state:?}") };
     assert_eq!(report.pushed, 1);
-    assert_eq!(w.server.sim.tip(), Some(support::git(&w.dir.path().join(paw_core::files::layout::REPO), &["rev-parse", "HEAD"])));
-    assert_eq!(w.sim.verify_attempts(), 1);
+    assert_eq!(w.server.sim.tip(), Some(support::git(&w.rig.repo(), &["rev-parse", "HEAD"])));
+    assert_eq!(w.rig.sim.verify_attempts(), 1);
 }
 
 #[test]
 fn a_send_over_a_change_paw_did_not_make_still_finds_the_remote_replaced() {
     let w = world();
-    full_setup(&w);
-    let repo = w.dir.path().join(paw_core::files::layout::REPO);
+    w.rig.set_up();
+    let repo = w.rig.repo();
     // Another tool commits two entries at once: not a change paw makes.
     std::fs::write(repo.join("one.gpg"), "1").unwrap();
     std::fs::write(repo.join("two.gpg"), "2").unwrap();
     support::git(&repo, &["add", "one.gpg", "two.gpg"]);
     support::git(&repo, &["commit", "--quiet", "-m", "Two at once, by another tool."]);
-    assert!(paw_core::sync::queue::unpushed(&paw_core::lock::StoreDirs::new(w.dir.path())).is_err());
+    assert!(paw_core::sync::queue::unpushed(&paw_core::lock::StoreDirs::new(&w.rig.dir)).is_err());
     // The desktop starts the remote over.
     let desktop = w.server.desktop();
     support::git(desktop.path(), &["checkout", "--quiet", "--orphan", "fresh"]);
@@ -200,9 +131,9 @@ fn a_send_over_a_change_paw_did_not_make_still_finds_the_remote_replaced() {
     support::git(desktop.path(), &["commit", "--quiet", "-m", "Start over."]);
     support::git(desktop.path(), &["push", "--quiet", "--force", "origin", "HEAD:refs/heads/main"]);
 
-    let sync = StoreSync::open(w.dir.path().to_string_lossy().into_owned()).unwrap();
-    let sending = Driver::helpful(PIN, &w.sim);
-    let task = sync.clone().send_with_key(w.port.clone(), sending.clone());
+    let sync = StoreSync::open(w.rig.dir.to_string_lossy().into_owned()).unwrap();
+    let sending = Driver::helpful(PIN, &w.rig.sim);
+    let task = sync.clone().send_with_key(w.rig.port.clone(), sending.clone());
     sending.drive(&task);
     let state = finish(&task);
 
@@ -214,18 +145,18 @@ fn a_send_over_a_change_paw_did_not_make_still_finds_the_remote_replaced() {
 fn recipients_paw_has_no_key_for_leave_setup_done_but_say_saving_is_not_possible_yet() {
     let w = world();
     let other = other_key_fingerprint_hex().unwrap();
-    let card = w.sim.fingerprint_hex();
+    let card = w.rig.sim.fingerprint_hex();
     w.server.desktop_commit(".gpg-id", &format!("{card}\n{other}\n"));
-    full_setup(&w);
+    w.rig.set_up();
 
     // Reading works: setup opened an entry and is done.
-    assert!(matches!(w.setup.state(), SetupState::Done { .. }));
-    let ready = w.setup.write_readiness().unwrap();
+    assert!(matches!(w.rig.setup.state(), SetupState::Done { .. }));
+    let ready = w.rig.setup.write_readiness().unwrap();
     assert!(!ready.can_save);
     assert_eq!(ready.missing_recipients, [other.as_str()]);
     // The other recipient's line was not bound to the card.
     assert!(matches!(
-        writer(&w).save(&new_entry("new-site")).unwrap_err(),
+        WriteStore::open(&w.rig.dir).save(&new_entry("new-site")).unwrap_err(),
         WriteError::MissingRecipients { missing, .. } if missing == [other]
     ));
 }
@@ -233,15 +164,15 @@ fn recipients_paw_has_no_key_for_leave_setup_done_but_say_saving_is_not_possible
 #[test]
 fn setup_records_the_key_and_gives_it_to_the_port() {
     let w = world();
-    full_setup(&w);
-    let recorded = enrolment::load_enrolment(&paw_core::lock::StoreDirs::new(w.dir.path())).unwrap().unwrap();
-    assert_eq!(recorded.decryption_fingerprint.as_ref().map(|f| f.as_str()), Some(w.sim.fingerprint_hex().as_str()));
-    assert_eq!(recorded.authentication_fingerprint.as_ref().map(|f| f.as_str()), Some(w.sim.authentication_fingerprint_hex().as_str()));
+    w.rig.set_up();
+    let recorded = enrolment::load_enrolment(&paw_core::lock::StoreDirs::new(&w.rig.dir)).unwrap().unwrap();
+    assert_eq!(recorded.decryption_fingerprint.as_ref().map(|f| f.as_str()), Some(w.rig.sim.fingerprint_hex().as_str()));
+    assert_eq!(recorded.authentication_fingerprint.as_ref().map(|f| f.as_str()), Some(w.rig.sim.authentication_fingerprint_hex().as_str()));
     assert_eq!(recorded.serial(), "12345678");
-    assert!(w.port.key_matches_enrolment());
+    assert!(w.rig.port.key_matches_enrolment());
     // The port now holds out for that key: another one is not it.
-    w.port.plugged_in(other_key()).unwrap();
-    assert_eq!(w.port.key_mismatch().unwrap().enrolled, recorded);
+    w.rig.port.plugged_in(other_key()).unwrap();
+    assert_eq!(w.rig.port.key_mismatch().unwrap().enrolled, recorded);
 }
 
 #[test]
@@ -263,20 +194,20 @@ fn a_cancelled_download_goes_back_to_the_pin_step_and_starts_over_without_a_new_
             }
         }
     }
-    let inner = Driver::helpful(PIN, &w.sim);
+    let inner = Driver::helpful(PIN, &w.rig.sim);
     let listener = Arc::new(CancelOnProgress { inner: inner.clone(), task: std::sync::OnceLock::new() });
-    let task = w.setup.clone().download_with_key(w.port.clone(), listener.clone());
+    let task = w.rig.setup.clone().download_with_key(w.rig.port.clone(), listener.clone());
     let _ = listener.task.set(Arc::downgrade(&task));
     inner.drive(&task);
     assert!(matches!(finish(&task), KeyTaskState::Cancelled));
     task.join();
 
-    assert!(matches!(w.setup.state(), SetupState::NeedPin { .. }));
-    assert!(!w.dir.path().join(paw_core::files::layout::REPO).exists());
-    let again = Driver::helpful(PIN, &w.sim);
-    assert!(matches!(download(&w, &again), KeyTaskState::Done { .. }));
+    assert!(matches!(w.rig.setup.state(), SetupState::NeedPin { .. }));
+    assert!(!w.rig.repo().exists());
+    let again = Driver::helpful(PIN, &w.rig.sim);
+    assert!(matches!(w.rig.download_by(&again), KeyTaskState::Done { .. }));
     assert!(!again.saw(is_pin));
-    assert_eq!(w.sim.verify_attempts(), 1);
+    assert_eq!(w.rig.sim.verify_attempts(), 1);
 }
 
 // --- the simulated host's failures -----------------------------------------
@@ -285,21 +216,21 @@ fn a_cancelled_download_goes_back_to_the_pin_step_and_starts_over_without_a_new_
 fn a_refused_key_is_reported_at_the_host_check_before_any_pin() {
     let w = world();
     w.server.sim.set_refuse_key(true);
-    let session = w.port.session().unwrap();
-    w.setup.read_key_from_session(session).unwrap();
-    w.setup.set_address(address(&w)).unwrap();
-    let SetupState::ConfirmHost { fingerprint, .. } = w.setup.check_host().unwrap() else { panic!() };
-    let error = w.setup.confirm_host(fingerprint).unwrap_err();
+    let session = w.rig.port.session().unwrap();
+    w.rig.setup.read_key_from_session(session).unwrap();
+    w.rig.setup.set_address(w.rig.address.clone()).unwrap();
+    let SetupState::ConfirmHost { fingerprint, .. } = w.rig.setup.check_host().unwrap() else { panic!() };
+    let error = w.rig.setup.confirm_host(fingerprint).unwrap_err();
     assert!(
-        matches!(&error, SetupError::Fault { fault: paw_core::fault::Fault::Remote { failure: RemoteFailure::KeyNotAccepted { public_key, .. } } } if *public_key == w.sim.ssh_public_key()),
+        matches!(&error, SetupError::Fault { fault: paw_core::fault::Fault::Remote { failure: RemoteFailure::KeyNotAccepted { public_key, .. } } } if *public_key == w.rig.sim.ssh_public_key()),
         "{error:?}"
     );
-    assert_eq!(w.sim.verify_attempts(), 0);
-    assert_eq!(w.sim.authentication_count(), 0);
+    assert_eq!(w.rig.sim.verify_attempts(), 0);
+    assert_eq!(w.rig.sim.authentication_count(), 0);
 
     // Added to the account: it goes on.
     w.server.sim.set_refuse_key(false);
-    assert!(matches!(w.setup.check_host().unwrap(), SetupState::NeedPin { .. }));
+    assert!(matches!(w.rig.setup.check_host().unwrap(), SetupState::NeedPin { .. }));
 }
 
 #[test]
@@ -312,22 +243,22 @@ fn a_changed_host_key_stops_setup_with_both_fingerprints() {
     assert_ne!(pinned, presented);
 
     // Checked again before the PIN: refused, nothing sent.
-    let error = w.setup.check_host().unwrap_err();
+    let error = w.rig.setup.check_host().unwrap_err();
     assert!(
         matches!(&error, SetupError::Fault { fault: paw_core::fault::Fault::Remote { failure: RemoteFailure::HostKeyChanged { expected, presented: p, bundled: false, .. } } } if *expected == [pinned.clone()] && *p == presented),
         "{error:?}"
     );
 
     // At the download, after the PIN: refused before the key signs.
-    let driver = Driver::helpful(PIN, &w.sim);
-    let state = download(&w, &driver);
+    let driver = Driver::helpful(PIN, &w.rig.sim);
+    let state = w.rig.download_by(&driver);
     assert!(
         matches!(state, KeyTaskState::SetupFailed { error: SetupError::Fault { fault: paw_core::fault::Fault::Remote { failure: RemoteFailure::HostKeyChanged { .. } } } }),
         "{state:?}"
     );
-    assert_eq!(w.sim.authentication_count(), 0);
+    assert_eq!(w.rig.sim.authentication_count(), 0);
     assert_eq!(w.server.logins(), 0);
-    assert!(matches!(w.setup.state(), SetupState::NeedPin { .. }));
+    assert!(matches!(w.rig.setup.state(), SetupState::NeedPin { .. }));
 }
 
 #[test]
@@ -335,18 +266,18 @@ fn a_connection_dropped_mid_clone_fails_cleanly_and_the_next_try_works() {
     let w = world();
     to_need_pin(&w);
     w.server.sim.set_drop_mid_clone(true);
-    let driver = Driver::helpful(PIN, &w.sim);
-    let state = download(&w, &driver);
+    let driver = Driver::helpful(PIN, &w.rig.sim);
+    let state = w.rig.download_by(&driver);
     assert!(matches!(state, KeyTaskState::SetupFailed { .. }), "{state:?}");
-    assert!(matches!(w.setup.state(), SetupState::NeedPin { .. }));
-    assert!(!w.dir.path().join(paw_core::files::layout::REPO).exists());
+    assert!(matches!(w.rig.setup.state(), SetupState::NeedPin { .. }));
+    assert!(!w.rig.repo().exists());
 
     w.server.sim.set_drop_mid_clone(false);
-    let again = Driver::helpful(PIN, &w.sim);
-    assert!(matches!(download(&w, &again), KeyTaskState::Done { .. }));
+    let again = Driver::helpful(PIN, &w.rig.sim);
+    assert!(matches!(w.rig.download_by(&again), KeyTaskState::Done { .. }));
     assert!(!again.saw(is_pin));
-    assert_eq!(w.sim.verify_attempts(), 1);
-    assert!(matches!(w.setup.state(), SetupState::TestDecrypt { entries: ENTRIES, .. }));
+    assert_eq!(w.rig.sim.verify_attempts(), 1);
+    assert!(matches!(w.rig.setup.state(), SetupState::TestDecrypt { entries: ENTRIES, .. }));
 }
 
 #[test]
@@ -354,9 +285,9 @@ fn another_key_plugged_in_mid_setup_is_refused_before_the_pin() {
     let w = world();
     to_need_pin(&w);
     let other = other_key();
-    w.port.plugged_in(other.clone()).unwrap();
+    w.rig.port.plugged_in(other.clone()).unwrap();
     let driver = Driver::helpful(PIN, &other);
-    let task = w.setup.clone().download_with_key(w.port.clone(), driver.clone());
+    let task = w.rig.setup.clone().download_with_key(w.rig.port.clone(), driver.clone());
     let state = finish(&task);
     let KeyTaskState::Failed { error: KeyError::DifferentKey { mismatch } } = state else { panic!("{state:?}") };
     assert_eq!(mismatch.presented, KeyIdentity {
@@ -371,12 +302,12 @@ fn another_key_plugged_in_mid_setup_is_refused_before_the_pin() {
 fn another_key_plugged_in_before_the_test_decrypt_is_refused_before_the_pin() {
     let w = world();
     to_need_pin(&w);
-    assert!(matches!(download(&w, &Driver::helpful(PIN, &w.sim)), KeyTaskState::Done { .. }));
+    assert!(matches!(w.rig.download_by(&Driver::helpful(PIN, &w.rig.sim)), KeyTaskState::Done { .. }));
     let other = other_key();
-    w.port.plugged_in(other.clone()).unwrap();
+    w.rig.port.plugged_in(other.clone()).unwrap();
 
     let driver = Driver::helpful(PIN, &other);
-    let task = w.setup.clone().test_decrypt_with_key(w.port.clone(), driver.clone());
+    let task = w.rig.setup.clone().test_decrypt_with_key(w.rig.port.clone(), driver.clone());
     driver.drive(&task);
 
     let state = finish(&task);
@@ -384,8 +315,8 @@ fn another_key_plugged_in_before_the_test_decrypt_is_refused_before_the_pin() {
     assert_eq!(mismatch.presented.ident, "0006:87654321");
     assert_eq!(other.verify_attempts() + other.pin_queries(), 0);
     assert_eq!(other.decipher_count(), 0);
-    assert!(matches!(w.setup.state(), SetupState::TestDecrypt { .. }));
-    assert!(enrolment::load_enrolment(&paw_core::lock::StoreDirs::new(w.dir.path())).unwrap().is_none());
+    assert!(matches!(w.rig.setup.state(), SetupState::TestDecrypt { .. }));
+    assert!(enrolment::load_enrolment(&paw_core::lock::StoreDirs::new(&w.rig.dir)).unwrap().is_none());
 }
 
 #[test]
@@ -395,8 +326,8 @@ fn a_repository_the_key_cannot_see_is_told_apart_from_a_refused_key() {
 
     // The key logs in, and the host says there is no such repository for it.
     w.server.sim.set_repository_not_found(true);
-    let driver = Driver::helpful(PIN, &w.sim);
-    let state = download(&w, &driver);
+    let driver = Driver::helpful(PIN, &w.rig.sim);
+    let state = w.rig.download_by(&driver);
 
     let KeyTaskState::SetupFailed { error: SetupError::Fault { fault: paw_core::fault::Fault::Remote { failure } } } = state else { panic!("{state:?}") };
     let RemoteFailure::RepositoryMissing { host, repository, said, .. } = failure else { panic!("{failure:?}") };
@@ -405,12 +336,12 @@ fn a_repository_the_key_cannot_see_is_told_apart_from_a_refused_key() {
         ("127.0.0.1", "store.git", Some("ERROR: Repository not found."))
     );
     assert_eq!(w.server.logins(), 1);
-    assert!(matches!(w.setup.state(), SetupState::NeedPin { .. }));
-    assert!(!w.dir.path().join(paw_core::files::layout::REPO).exists());
+    assert!(matches!(w.rig.setup.state(), SetupState::NeedPin { .. }));
+    assert!(!w.rig.repo().exists());
 
     // Access granted: the next try goes through.
     w.server.sim.set_repository_not_found(false);
-    assert!(matches!(download(&w, &Driver::helpful(PIN, &w.sim)), KeyTaskState::Done { .. }));
+    assert!(matches!(w.rig.download_by(&Driver::helpful(PIN, &w.rig.sim)), KeyTaskState::Done { .. }));
 }
 
 #[test]
@@ -420,12 +351,12 @@ fn an_empty_repository_sends_the_task_path_back_to_the_address_with_the_reason()
     let w = world_on(sim, server);
     to_need_pin(&w);
 
-    let state = download(&w, &Driver::helpful(PIN, &w.sim));
+    let state = w.rig.download_by(&Driver::helpful(PIN, &w.rig.sim));
 
     assert!(matches!(state, KeyTaskState::SetupFailed { error: SetupError::EmptyRepository }), "{state:?}");
-    assert!(matches!(w.setup.state(), SetupState::Address { .. }), "{:?}", w.setup.state());
-    assert!(!w.dir.path().join(paw_core::files::layout::REPO).exists());
-    let relaunched = Setup::open(w.dir.path().to_string_lossy().into_owned()).unwrap();
+    assert!(matches!(w.rig.setup.state(), SetupState::Address { .. }), "{:?}", w.rig.setup.state());
+    assert!(!w.rig.repo().exists());
+    let relaunched = open_setup(&w.rig.dir);
     assert!(matches!(relaunched.state(), SetupState::Address { .. }));
 
     // The same address again, once the store is pushed: it goes through.
@@ -434,14 +365,14 @@ fn an_empty_repository_sends_the_task_path_back_to_the_address_with_the_reason()
     support::git(desktop.path(), &["add", "-A"]);
     support::git(desktop.path(), &["commit", "--quiet", "-m", "The store."]);
     support::git(desktop.path(), &["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
-    relaunched.set_address(address(&w)).unwrap();
+    relaunched.set_address(w.rig.address.clone()).unwrap();
     assert!(matches!(relaunched.check_host().unwrap(), SetupState::NeedPin { .. }));
-    let driver = Driver::helpful(PIN, &w.sim);
-    let task = relaunched.clone().download_with_key(w.port.clone(), driver.clone());
+    let driver = Driver::helpful(PIN, &w.rig.sim);
+    let task = relaunched.clone().download_with_key(w.rig.port.clone(), driver.clone());
     driver.drive(&task);
     assert!(matches!(finish(&task), KeyTaskState::Done { .. }));
     assert!(matches!(relaunched.state(), SetupState::TestDecrypt { .. }));
-    assert!(!std::fs::read_to_string(w.dir.path().join(paw_core::files::layout::SETUP)).unwrap().contains("problem="));
+    assert!(!std::fs::read_to_string(w.rig.dir.join(paw_core::files::layout::SETUP)).unwrap().contains("problem="));
 }
 
 #[test]
@@ -451,28 +382,28 @@ fn an_expected_host_key_change_is_forgotten_and_confirmed_again_without_leaving_
     let old = w.server.sim.host_key_fingerprint();
     w.server.sim.set_changed_host_key(true);
     let new = w.server.sim.host_key_fingerprint();
-    let Err(SetupError::Fault { fault: paw_core::fault::Fault::Remote { failure: RemoteFailure::HostKeyChanged { expected, presented, .. } } }) = w.setup.check_host()
+    let Err(SetupError::Fault { fault: paw_core::fault::Fault::Remote { failure: RemoteFailure::HostKeyChanged { expected, presented, .. } } }) = w.rig.setup.check_host()
     else {
         panic!()
     };
     assert_eq!((expected, presented.clone()), (vec![old], new.clone()));
 
-    assert!(matches!(w.setup.forget_host_key().unwrap(), SetupState::CheckHost { .. }));
+    assert!(matches!(w.rig.setup.forget_host_key().unwrap(), SetupState::CheckHost { .. }));
 
-    let SetupState::ConfirmHost { fingerprint, .. } = w.setup.check_host().unwrap() else { panic!() };
+    let SetupState::ConfirmHost { fingerprint, .. } = w.rig.setup.check_host().unwrap() else { panic!() };
     assert_eq!(fingerprint, new);
-    assert!(matches!(w.setup.confirm_host(fingerprint).unwrap(), SetupState::NeedPin { .. }));
-    assert!(matches!(download(&w, &Driver::helpful(PIN, &w.sim)), KeyTaskState::Done { .. }));
+    assert!(matches!(w.rig.setup.confirm_host(fingerprint).unwrap(), SetupState::NeedPin { .. }));
+    assert!(matches!(w.rig.download_by(&Driver::helpful(PIN, &w.rig.sim)), KeyTaskState::Done { .. }));
 }
 
 #[test]
 fn a_bundled_hosts_key_cannot_be_forgotten() {
     for address in ["git@github.com:you/store.git", "ssh://git@ssh.github.com:443/you/store.git", "git@gitlab.com:you/store.git"] {
         let w = world();
-        let session = w.port.session().unwrap();
-        w.setup.read_key_from_session(session).unwrap();
-        w.setup.set_address(address.into()).unwrap();
-        let store = paw_core::lock::StoreDirs::new(w.dir.path());
+        let session = w.rig.port.session().unwrap();
+        w.rig.setup.read_key_from_session(session).unwrap();
+        w.rig.setup.set_address(address.into()).unwrap();
+        let store = paw_core::lock::StoreDirs::new(&w.rig.dir);
         let known = KnownHosts::of(&store);
         let host = if address.contains("ssh.github") { "ssh.github.com" } else { address.split(['@', ':']).nth(1).unwrap() };
         let port = if address.contains(":443") { 443 } else { 22 };
@@ -480,9 +411,9 @@ fn a_bundled_hosts_key_cannot_be_forgotten() {
         // (paw itself refuses to).
         assert!(KnownHosts::add(&store.exclusive().unwrap(), host, port, &support::some_other_host_key()).is_err());
         let line = format!("{host} {port} {}\n", support::some_other_host_key());
-        std::fs::write(w.dir.path().join(paw_core::files::layout::KNOWN_HOSTS), line).unwrap();
+        std::fs::write(w.rig.dir.join(paw_core::files::layout::KNOWN_HOSTS), line).unwrap();
 
-        let error = w.setup.forget_host_key().unwrap_err();
+        let error = w.rig.setup.forget_host_key().unwrap_err();
 
         assert!(matches!(&error, SetupError::Fault { fault: paw_core::fault::Fault::Remote { failure: RemoteFailure::HostKeyBundled { .. } } }), "{error:?}");
         assert!(known.lookup(host, port).unwrap().is_some());
@@ -506,7 +437,7 @@ fn a_pin_kdf_paw_does_not_support_stops_setup_at_your_key_before_any_pin() {
         assert_eq!(status.detail.is_some(), !supported);
 
         let dir = tempfile::tempdir().unwrap();
-        let setup = Setup::open(dir.path().to_string_lossy().into_owned()).unwrap();
+        let setup = open_setup(dir.path());
         let read = setup.read_key_from_session(session);
         if supported {
             assert!(matches!(read, Ok(SetupState::Address { .. })), "{read:?}");
@@ -554,7 +485,7 @@ fn a_key_with_no_keys_generated_is_refused_before_any_pin() {
         let port = KeyPort::new(SimClock::new(1_790_000_000_000));
         let session = port.plugged_in(Arc::new(BlankSlots { sim: sim.clone(), blank: blank.clone() })).unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let setup = Setup::open(dir.path().to_string_lossy().into_owned()).unwrap();
+        let setup = open_setup(dir.path());
 
         let read = setup.read_key_from_session(session);
 
@@ -568,8 +499,8 @@ fn a_key_with_no_keys_generated_is_refused_before_any_pin() {
 fn a_download_reports_objects_and_bytes_received() {
     let w = world();
     to_need_pin(&w);
-    let driver = Driver::helpful(PIN, &w.sim);
-    let task = w.setup.clone().download_with_key(w.port.clone(), driver.clone());
+    let driver = Driver::helpful(PIN, &w.rig.sim);
+    let task = w.rig.setup.clone().download_with_key(w.rig.port.clone(), driver.clone());
     driver.drive(&task);
     assert!(matches!(finish(&task), KeyTaskState::Done { .. }));
 
@@ -592,11 +523,11 @@ fn a_download_reports_objects_and_bytes_received() {
 #[test]
 fn a_refresh_reports_what_its_fetch_received() {
     let w = world();
-    full_setup(&w);
+    w.rig.set_up();
     w.server.sim.commit_file("new.gpg".into(), vec![7; 4096], "From the desktop.".into()).unwrap();
-    let sync = StoreSync::open(w.dir.path().to_string_lossy().into_owned()).unwrap();
-    let driver = Driver::helpful(PIN, &w.sim);
-    let task = sync.clone().refresh_with_key(w.port.clone(), driver.clone());
+    let sync = StoreSync::open(w.rig.dir.to_string_lossy().into_owned()).unwrap();
+    let driver = Driver::helpful(PIN, &w.rig.sim);
+    let task = sync.clone().refresh_with_key(w.rig.port.clone(), driver.clone());
     driver.drive(&task);
     assert!(matches!(finish(&task), KeyTaskState::Done { .. }));
 

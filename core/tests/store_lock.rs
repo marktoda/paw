@@ -18,23 +18,19 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use key_common::{Driver, finish, port_with, signer_with};
+use key_common::{Driver, PIN, SetupRig, finish, port_with, signer};
 use paw_core::sim::remote::steps;
 use paw_core::task::StoreSync;
-use paw_core::setup::Setup;
 use paw_core::task::{KeyOutcome, KeyTaskState};
 use paw_core::github::{Endpoints, GitHubAccount, RepositoryList, SignInState, TokenVault, VaultError};
 use paw_core::lock::StoreDirs;
 use paw_core::files::layout::STORE_LOCK;
-use paw_core::setup::SetupState;
 use paw_core::sim::github::{SIM_CLIENT_ID, SimGitHub, SimPollClock};
 use paw_core::sim::remote::SimRemote;
 use paw_core::sim::{SimTouch, SimulatedKey};
 use paw_core::store::PassStore;
 use paw_core::sync::{self, operation, queue};
 use paw_core::write::{Draft, WriteError, WriteStore};
-
-const PIN: &str = "123456";
 
 /// A sync as the app runs it: a key task on a port with `key` plugged in,
 /// driven by `driver`. Its report, or what it failed with.
@@ -142,25 +138,7 @@ fn world_with(key: Arc<SimulatedKey>) -> World {
         panic!("not installed");
     };
     let address = w.account.select_repository(REPOSITORY).unwrap();
-    let port = port_with(&w.key);
-    let setup = Setup::open(w.state().to_string_lossy().into_owned()).unwrap();
-    setup.read_key_from_session(port.session().unwrap()).unwrap();
-    setup.set_address(address).unwrap();
-    let SetupState::ConfirmHost { fingerprint, .. } = setup.check_host().unwrap() else {
-        panic!("expected ConfirmHost");
-    };
-    setup.confirm_host(fingerprint).unwrap();
-    let driver = Driver::helpful(PIN, &w.key);
-    let task = setup.clone().download_with_key(port.clone(), driver.clone());
-    driver.drive(&task);
-    let end = finish(&task);
-    assert!(matches!(end, KeyTaskState::Done { outcome: KeyOutcome::SignedIn }), "{end:?}");
-    assert!(matches!(setup.state(), SetupState::TestDecrypt { .. }), "{:?}", setup.state());
-    let task = setup.clone().test_decrypt_with_key(port, driver.clone());
-    driver.drive(&task);
-    let end = finish(&task);
-    assert!(matches!(end, KeyTaskState::Done { outcome: KeyOutcome::KeyChecked }), "{end:?}");
-    assert!(matches!(setup.state(), SetupState::Done { .. }), "{:?}", setup.state());
+    SetupRig::in_dir(&w.key, w.state(), address).set_up();
     w
 }
 
@@ -200,7 +178,7 @@ impl World {
     }
 
     fn send(&self) -> Result<operation::SyncReport, sync::SyncError> {
-        let signer = signer_with(&self.key, PIN);
+        let signer = signer(&self.key);
         steps::sync(&self.remote.remote().unwrap(), &signer, &self.store(), true)
             .map_err(key_common::sync_failure)
     }
@@ -866,7 +844,7 @@ fn every_mutating_entry_point_returns_even_when_its_thread_holds_the_lock() {
                 note("store_sync.send", sync_task(&sync_api, &key, true, Driver::helpful(PIN, &key)).map(drop));
             }
             note("sync.push", {
-                let signer = signer_with(&w.key, PIN);
+                let signer = signer(&w.key);
                 let remote = w.remote.remote().unwrap();
                 sync::Connection::open(&remote, &signer).map_err(|e| text(&e)).and_then(|c| steps::push(&c, &repo).map_err(|e| text(&e)))
             });
@@ -927,7 +905,7 @@ fn two_processes_saving_and_integrating_at_once_lose_no_entry() {
 
 /// A connection to the world's SSH host with its key.
 fn connect(w: &World) -> sync::Connection {
-    let signer = signer_with(&w.key, PIN);
+    let signer = signer(&w.key);
     sync::Connection::open(&w.remote.remote().unwrap(), &signer).unwrap()
 }
 
