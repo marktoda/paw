@@ -98,7 +98,7 @@ final class StoreEdits {
             requests.send(.saved(sessionID: id, saved))
         }
         let renamed = saved.previous.map { StoreChange.Renamed(from: $0, to: saved.entry) }
-        live.announce(.wrote(entries: [saved.previous, saved.entry].compactMap { $0 }, renamed: renamed))
+        live.announce(.wrote(renamed: renamed))
         requests.send(.toast(saved.commits.isEmpty ? "Nothing changed." : "Saved. Not sent yet."))
         if let notice = followUpNotice(saved.followUpFailures) {
             requests.send(.notice(notice))
@@ -106,8 +106,12 @@ final class StoreEdits {
         return true
     }
 
-    func acceptRecipients(folder: String) throws {
-        try BackgroundTime.run("Accept list") { try writer.acceptRecipients(folder: folder) }
+    /// `shown`: the key lines the person was shown. Refused if the folder
+    /// has others by now.
+    func acceptRecipients(folder: String, shown: [RecipientLine]) throws {
+        try BackgroundTime.run("Accept list") {
+            try writer.acceptRecipients(folder: folder, shown: shown.map(\.line))
+        }
         live.announce(.recipientsAccepted(folder: folder))
     }
 
@@ -137,7 +141,7 @@ final class StoreEdits {
             requests.send(.notice(Notice(problem: "\(session.ref.name) wasn't deleted.", nextStep: describe(error))))
             return
         }
-        live.announce(.wrote(entries: [session.ref.path], renamed: nil))
+        live.announce(.wrote(renamed: nil))
         requests.send(.deleted(sessionID: session.id))
         if let notice = followUpNotice(deleted.followUpFailures) {
             requests.send(.notice(notice))
@@ -157,10 +161,11 @@ final class StoreEdits {
     func undo(_ offer: UndoOffer) {
         guard let queue, undoOffer?.id == offer.id else { return }
         offered = nil
-        if queue.undoLast() {
+        do {
+            try queue.undoLast()
             requests.send(.toast("\(offer.entryName) is back."))
-        } else {
-            requests.send(.notice(Notice(problem: "Not undone", nextStep: queue.problem ?? "")))
+        } catch {
+            requests.send(.notice(Notice(problem: "Not undone", nextStep: describe(error))))
         }
     }
 

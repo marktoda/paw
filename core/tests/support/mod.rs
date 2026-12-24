@@ -277,6 +277,13 @@ fn desktop_change_at(bare: &Path, path: &str, create: impl FnOnce(&Path)) {
     git(work.path(), &["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
 }
 
+/// The person reads who can open `folder` now, and accepts it.
+pub fn accept_recipients(store: &paw_core::lock::StoreDirs, folder: &str) -> Result<(), paw_core::write::WriteError> {
+    let store = paw_core::write::WriteStore::open(store.state_dir());
+    let shown: Vec<String> = store.folder_recipients(folder)?.lines.into_iter().map(|l| l.line).collect();
+    store.accept_recipients(folder, &shown)
+}
+
 /// Moves `from` to `to` (full paths) as the edit form does: an edit of the
 /// open entry whose name and folder change, saved. `open` is its text;
 /// without it a placeholder stands in, for a move that keeps the file as it

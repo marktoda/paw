@@ -31,7 +31,7 @@ use paw_core::write::{
 };
 use pgp::packet::PublicKey;
 use key_common::{PIN, decrypt_text};
-use support::{Store, git, move_entry, new_entry};
+use support::{Store, accept_recipients, git, move_entry, new_entry};
 
 const MARKER: &str = "PLAINTEXT-MARKER-5f1c";
 
@@ -235,8 +235,35 @@ fn a_changed_gpg_id_stops_saving_until_it_is_accepted() {
     assert!(s.write().folder_recipients("Work").unwrap().changed);
     assert_eq!(s.head(), head);
 
-    s.keyring().accept_recipients(&s.dirs().exclusive().unwrap(), "Work").unwrap();
+    accept_recipients(&s.dirs(), "Work").unwrap();
     s.write().save(&new_entry("Work", "b", "pw")).unwrap();
+}
+
+#[test]
+fn a_list_that_changed_after_it_was_shown_is_not_accepted() {
+    let s = store();
+    let fpr = card().fingerprint_hex();
+    let record = || std::fs::read(s.state.join(paw_core::files::layout::RECIPIENTS)).unwrap();
+    let shown = |folder: &str| -> Vec<String> {
+        s.write().folder_recipients(folder).unwrap().lines.into_iter().map(|l| l.line).collect()
+    };
+    s.desktop("Work/.gpg-id", format!("{}\n", &fpr[24..]).as_bytes());
+    let read = shown("Work");
+    // Another pull, while the person reads that list.
+    s.desktop("Work/.gpg-id", format!("{fpr}\nstranger@example.com\n").as_bytes());
+    let before = record();
+
+    let error = s.write().accept_recipients("Work", &read).unwrap_err();
+    assert!(
+        matches!(&error, WriteError::RecipientsChanged { gpg_id, before, after }
+            if gpg_id == "Work/.gpg-id" && *before == read && *after == [fpr.clone(), "stranger@example.com".to_owned()]),
+        "{error:?}"
+    );
+    assert_eq!(record(), before);
+    assert!(s.write().folder_recipients("Work").unwrap().changed);
+
+    s.write().accept_recipients("Work", &shown("Work")).unwrap();
+    assert!(!s.write().folder_recipients("Work").unwrap().changed);
 }
 
 /// A commit from "the desktop" that removes `path`, as if pulled.
@@ -266,7 +293,7 @@ fn a_gpg_id_a_pull_adds_deeper_stops_saving_in_that_subtree_until_accepted() {
     s.write().save(&new_entry("Personal", "b", "pw")).unwrap();
     s.write().save(&new_entry("", "c", "pw")).unwrap();
 
-    s.keyring().accept_recipients(&s.dirs().exclusive().unwrap(), "Work").unwrap();
+    accept_recipients(&s.dirs(), "Work").unwrap();
     s.write().save(&new_entry("Work", "b", "pw")).unwrap();
     s.write().save(&new_entry("Work/Team", "b", "pw")).unwrap();
     assert_eq!(s.decrypt("Work/Team/b"), "pw\n");
@@ -287,7 +314,7 @@ fn a_gpg_id_a_pull_removes_stops_saving_in_that_subtree_until_accepted() {
     );
     s.write().save(&new_entry("Personal", "b", "pw")).unwrap();
 
-    s.keyring().accept_recipients(&s.dirs().exclusive().unwrap(), "Work").unwrap();
+    accept_recipients(&s.dirs(), "Work").unwrap();
     s.write().save(&new_entry("Work/Team", "b", "pw")).unwrap();
     s.write().save(&new_entry("Work", "c", "pw")).unwrap();
     // Putting the file back is a change again.
@@ -305,7 +332,7 @@ fn nothing_is_saved_before_setup_accepts_who_can_open_the_store() {
     assert!(!s.write().folder_recipients("Work").unwrap().writable);
     // Saving does not accept anything by itself, and accepting one folder
     // is not setup.
-    assert!(matches!(s.keyring().accept_recipients(&s.dirs().exclusive().unwrap(), "Work").unwrap_err(), WriteError::RecipientsNotConfirmed));
+    assert!(matches!(accept_recipients(&s.dirs(), "Work").unwrap_err(), WriteError::RecipientsNotConfirmed));
     assert_eq!(s.head(), head);
 
     s.keyring().accept_all_recipients_at_setup(&s.dirs().exclusive().unwrap()).unwrap();
@@ -516,7 +543,7 @@ fn store_with_shared_folder() -> (Store, String) {
     s.desktop("Shared/.gpg-id", format!("{}\n{other_fpr}\n", card().fingerprint_hex()).as_bytes());
     s.pin(&other);
     // The folder arrived after setup: the person has seen and accepted it.
-    s.keyring().accept_recipients(&s.dirs().exclusive().unwrap(), "Shared").unwrap();
+    accept_recipients(&s.dirs(), "Shared").unwrap();
     (s, other_fpr)
 }
 
@@ -552,7 +579,7 @@ fn a_move_to_a_folder_missing_a_key_is_refused_even_when_open() {
     // Not yet accepted: that comes first.
     let error = move_entry(&s.write(), "Work/github.com", "Shared/github.com", Some(&doc)).unwrap_err();
     assert!(matches!(error, WriteError::RecipientsChanged { .. }), "{error:?}");
-    s.keyring().accept_recipients(&s.dirs().exclusive().unwrap(), "Shared").unwrap();
+    accept_recipients(&s.dirs(), "Shared").unwrap();
     let error = move_entry(&s.write(), "Work/github.com", "Shared/github.com", Some(&doc)).unwrap_err();
 
     assert!(matches!(error, WriteError::MissingRecipients { missing, .. } if missing == ["backup@example.com"]));

@@ -11,7 +11,6 @@ final class TouchTimeoutCheck {
     enum Outcome: Equatable {
         case timedOut
         case signed
-        case differentKey
         case failed(KeyErrorWords)
     }
 
@@ -57,7 +56,6 @@ final class TouchTimeoutCheck {
         switch end {
         case .done: .signed
         case .failed(.TouchTimeout): .timedOut
-        case .failed(.DifferentKey): .differentKey
         case .failed(let error): .failed(words.words(error))
         case .cancelled: nil
         }
@@ -126,8 +124,6 @@ struct TouchTimeoutSection: View {
             self.outcome("Your key gave up waiting for a touch.")
         case .signed:
             self.outcome("Your key signed. It was touched, or it doesn't need a touch to sign in.")
-        case .differentKey:
-            self.outcome("This isn't the key this store was set up with. No PIN was sent.")
         case .failed(let words):
             ErrorRow(kind: .error, problem: words.problem, nextStep: words.nextStep)
                 .accessibilityIdentifier("touch-timeout-result")

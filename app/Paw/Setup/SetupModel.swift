@@ -269,6 +269,11 @@ final class SetupModel {
         storeAddressHost(address: addressSet)
     }
 
+    /// The address set is GitHub's, by either of its SSH hosts.
+    var onGitHub: Bool {
+        isGithubAddress(address: addressSet)
+    }
+
     /// The address setup has, else the one typed.
     private var addressSet: String {
         switch state {

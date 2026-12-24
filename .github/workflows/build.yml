@@ -103,7 +103,7 @@ jobs:
           ONLY: ${{ inputs.only }}
         run: |
           python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
-          import glob, json, os, re, subprocess, sys
+          import json, os, subprocess, sys
           # Seconds a test of each class takes on a runner (scripts/ci-report.sh
           # prints them). Only the balance between parts depends on these.
           # Measured on run 45500441073 (2026-11-24), less the slow tests
@@ -113,23 +113,18 @@ jobs:
                     "PolishThreeTests": 60, "EnclaveTests": 59, "BackgroundRefreshTests": 59, "GitHubTests": 55,
                     "AppTests": 53, "StoreTests": 52, "LicencesTests": 50, "SetupTests": 32,
                     "AutoFillOneTimeCodeTests": 24, "AutoFillTests": 21, "AutoFillRestTests": 21, "GalleryTests": 13}
+          test_ids = lambda *args: subprocess.run(["scripts/test-id.sh", *args], stdout=subprocess.PIPE, text=True, check=True).stdout.split()
           tests = {}
-          for path in sorted(glob.glob("app/PawUITests/*.swift")):
-              cls = None
-              for line in open(path):
-                  m = re.match(r"\s*(?:final\s+)?class\s+(\w+)\s*:", line)
-                  if m:
-                      cls = m.group(1)
-                  m = re.match(r"\s*func\s+(test\w*)\s*\(\s*\)", line)
-                  if m and cls:
-                      tests.setdefault(cls, []).append(m.group(1))
+          for name in test_ids("--ui"):
+              cls, test = name.split("/")
+              tests.setdefault(cls, []).append(test)
           w = lambda cls: weight.get(cls, 60)
           only = os.environ.get("ONLY", "").split()
           parts = []
           if only:
               # Every unit test runs anyway, so a unit test named needs no
               # part of its own.
-              ids = subprocess.run(["scripts/test-id.sh", *only], stdout=subprocess.PIPE, text=True, check=True).stdout.split()
+              ids = test_ids(*only)
               groups = {}
               for name, i in zip(only, ids):
                   if i.split("/")[0] != "PawTests":

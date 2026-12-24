@@ -34,9 +34,9 @@ final class Signal<Value> {
 }
 
 enum StoreChange {
-    /// A save, delete, undo or discard on this iPhone: the entries it
-    /// touched, and the rename if it was one.
-    case wrote(entries: [String], renamed: Renamed?)
+    /// A save, delete, undo or discard on this iPhone, and the rename if it
+    /// was one.
+    case wrote(renamed: Renamed?)
     /// A folder's new list of keys was accepted on this iPhone.
     case recipientsAccepted(folder: String)
     /// A sync brought changes in: the core's report, or `nil` for a

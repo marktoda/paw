@@ -30,6 +30,8 @@ struct UnpushedScreen: View {
     }
 
     @State private var confirming: Confirming?
+    /// Why the last undo or discard here failed.
+    @State private var failed: Notice?
 
     var body: some View {
         let queue = model.storeSession.syncing?.queue
@@ -37,7 +39,13 @@ struct UnpushedScreen: View {
         List {
             if let problem = queue?.problem {
                 Section {
-                    ErrorRow(kind: .error, problem: "That didn't work", nextStep: problem)
+                    ErrorRow(kind: .error, problem: "Couldn't read your changes", nextStep: problem)
+                        .pawListRow()
+                }
+            }
+            if let failed {
+                Section {
+                    ErrorRow(kind: .error, problem: failed.problem, nextStep: failed.nextStep)
                         .pawListRow()
                 }
             }
@@ -51,8 +59,7 @@ struct UnpushedScreen: View {
                 SyncSendSection(model: model)
                 Section {
                     Button("Undo last change") {
-                        confirming = nil
-                        queue?.undoLast()
+                        change(orSay: "Not undone") { try queue?.undoLast() }
                     }
                     .buttonStyle(.pawSecondary)
                     .accessibilityIdentifier("unpushed-undo-last")
@@ -68,8 +75,7 @@ struct UnpushedScreen: View {
                                 confirmTitle: "Discard", cancelTitle: "Keep",
                                 identifier: "unpushed-discard-\(EntryRef(path: item.entry).name)",
                                 onConfirm: {
-                                    confirming = nil
-                                    queue?.discard(item.id)
+                                    change(orSay: "Not discarded") { try queue?.discard(item.id) }
                                 },
                                 onCancel: { confirming = nil })
                                 .pawListRow()
@@ -88,8 +94,7 @@ struct UnpushedScreen: View {
                             detail: "The store goes back to how it was last downloaded.",
                             confirmTitle: "Discard all", cancelTitle: "Keep them", identifier: "unpushed-discard-all",
                             onConfirm: {
-                                confirming = nil
-                                queue?.discardAll()
+                                change(orSay: "Not discarded") { try queue?.discardAll() }
                             },
                             onCancel: { confirming = nil })
                             .pawListRow()
@@ -109,6 +114,16 @@ struct UnpushedScreen: View {
         .environment(\.defaultMinListRowHeight, PawMetrics.tapMin)
         .navigationTitle("Not sent yet")
         .navigationBarTitleDisplayMode(.large)
+        .onChange(of: items.map(\.id)) { failed = nil }
+    }
+
+    private func change(orSay problem: String, _ change: () throws -> Void) {
+        confirming = nil
+        do {
+            try change()
+        } catch {
+            failed = Notice(problem: problem, nextStep: describe(error))
+        }
     }
 }
 

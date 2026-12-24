@@ -560,9 +560,11 @@ private struct GeneratorOptions: View {
                 .font(PawFont.subheadline.weight(.semibold))
                 .foregroundStyle(PawColor.label)
                 .accessibilityIdentifier("form-strength")
-            Text("Used the next time you generate.")
-                .font(PawFont.footnote)
-                .foregroundStyle(PawColor.labelSecondary)
+            if !form.passwordIsGenerated {
+                Text("Used the next time you generate.")
+                    .font(PawFont.footnote)
+                    .foregroundStyle(PawColor.labelSecondary)
+            }
         }
         .padding(.vertical, PawMetrics.Spacing.s)
     }

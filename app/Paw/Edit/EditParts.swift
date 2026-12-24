@@ -153,38 +153,40 @@ struct RecipientsReviewScreen: View {
                     PawSectionHeader("Now")
                 }
                 .accessibilityIdentifier("recipients-now")
+                if let problem {
+                    ErrorRow(kind: .error, problem: "Not accepted", nextStep: problem)
+                        .pawListRow()
+                }
+                Section {
+                    Button("Accept the new list") { accept(found) }
+                        .buttonStyle(.pawPrimary)
+                        .accessibilityIdentifier("recipients-accept")
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                } footer: {
+                    Text("Not expected? Check with whoever changed it first.")
+                        .font(PawFont.footnote)
+                        .foregroundStyle(PawColor.labelSecondary)
+                }
             case .failure(let error)?:
                 ErrorRow(kind: .error, problem: "Couldn't read the list", nextStep: describe(error))
                     .pawListRow()
             case nil:
                 EmptyView()
             }
-            if let problem {
-                ErrorRow(kind: .error, problem: "Not accepted", nextStep: problem)
-                    .pawListRow()
-            }
-            Section {
-                Button("Accept the new list", action: accept)
-                    .buttonStyle(.pawPrimary)
-                    .accessibilityIdentifier("recipients-accept")
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-            } footer: {
-                Text("Not expected? Check with whoever changed it first.")
-                    .font(PawFont.footnote)
-                    .foregroundStyle(PawColor.labelSecondary)
-            }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Who can open \(recipientsPlace(folder))")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            // It takes the store's lock: off the main thread.
-            let writer = edits.writer, folder = folder
-            recipients = await Task.detached(priority: .userInitiated) {
-                Result { try writer.folderRecipients(folder: folder) }
-            }.value
-        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        // It takes the store's lock: off the main thread.
+        let writer = edits.writer, folder = folder
+        recipients = await Task.detached(priority: .userInitiated) {
+            Result { try writer.folderRecipients(folder: folder) }
+        }.value
     }
 
     private func lineRow(_ title: String, detail: String) -> some View {
@@ -209,10 +211,15 @@ struct RecipientsReviewScreen: View {
         return yours ? "Your key" : "Key \(RecipientLineWords.ending(line))"
     }
 
-    private func accept() {
+    private func accept(_ found: FolderRecipients) {
         do {
-            try edits.acceptRecipients(folder: folder)
+            try edits.acceptRecipients(folder: folder, shown: found.lines)
             onAccepted()
+        } catch WriteError.RecipientsChanged {
+            Task {
+                await load()
+                problem = "The list changed while this was open. This is the new one."
+            }
         } catch let error as WriteError {
             problem = editProblem(error, folder: folder).nextStep
         } catch {

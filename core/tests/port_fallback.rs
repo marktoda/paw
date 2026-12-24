@@ -17,7 +17,7 @@ use paw_core::setup::{SetupError, SetupState};
 use paw_core::sim::SimTouch;
 use paw_core::sim::remote::SimRemote;
 use paw_core::ssh::SshPublicKey;
-use paw_core::sync::address::{AddressNotice, StoreAddress};
+use paw_core::sync::address::{AddressNotice, StoreAddress, is_github_address};
 use paw_core::sync::hosts::{self, KnownHosts};
 use paw_core::sync::{Connection, Remote};
 use support::closed_port;
@@ -38,6 +38,7 @@ fn port_443_is_used_only_when_asked_and_kept_with_its_notice() {
 
     let SetupState::CheckHost { address, notice } = state else { panic!("{state:?}") };
     assert_eq!(address, "ssh://git@ssh.github.com:443/you/store.git");
+    assert!(is_github_address(address), "still GitHub's, for what the app offers there");
     let fallback = PortFallback { from_host: "github.com".into(), from_port: 22, host: "ssh.github.com".into(), port: 443 };
     assert_eq!(notice, Some(AddressNotice::PortFallback { fallback }));
     // Survives a relaunch, as any address does.

@@ -252,9 +252,14 @@ final class EntryFormModel {
         }
     }
 
+    /// The password in the field is the one paw generated.
+    var passwordIsGenerated: Bool {
+        generated != nil && password == generated
+    }
+
     /// An option changed: a generated password is made again to match.
     func policyChanged() {
-        if generated != nil, password == generated {
+        if passwordIsGenerated {
             generate()
         }
     }

@@ -440,14 +440,22 @@ impl Keyring {
     }
 
     /// Accepts the recipients `folder` has now, after the person has seen
-    /// what changed: the `.gpg-id` that governs it now is recorded, and any
-    /// accepted one between it and the folder that no longer exists is
-    /// dropped. Other folders' records are left as they are.
-    pub fn accept_recipients(&mut self, held: &Exclusive, folder: &str) -> Result<(), WriteError> {
+    /// them: `shown` is the key lines they were shown
+    /// ([`FolderRecipients::lines`]), and if the folder has others by now it
+    /// is refused with [`WriteError::RecipientsChanged`]. The `.gpg-id` that
+    /// governs the folder now is recorded, and any accepted one between it
+    /// and the folder that no longer exists is dropped. Other folders'
+    /// records are left as they are.
+    pub fn accept_recipients(&mut self, held: &Exclusive, folder: &str, shown: &[String]) -> Result<(), WriteError> {
         let (path, bytes) = governing_gpg_id(self.repo(), folder)?;
         let Some(accepted) = self.accepted.as_mut() else {
             return Err(WriteError::RecipientsNotConfirmed);
         };
+        let text = gpg_id_text(&path, &bytes)?.to_owned();
+        let lines = parse_gpg_id(&text);
+        if lines != shown {
+            return Err(WriteError::RecipientsChanged { gpg_id: path, before: shown.to_vec(), after: lines });
+        }
         let governing_dir = folder_of_gpg_id(&path);
         // `.gpg-id` files in the folder or above it, below the governing one:
         // they were removed, or the governing one would be among them.
@@ -455,7 +463,6 @@ impl Keyring {
             let gone = gpg_id_in(at);
             accepted.retain(|a| a.path != gone);
         }
-        let text = gpg_id_text(&path, &bytes)?.to_owned();
         accepted.retain(|a| a.path != path);
         accepted.push(Accepted { sha: sha256_hex(&bytes), text, path });
         Ok(self.save(held)?)

@@ -38,7 +38,7 @@ final class HeldBackModelTests: XCTestCase {
         XCTAssertEqual(sync.reencryptReady, 0, "Not before the new list is accepted")
         XCTAssertFalse(sync.canSend)
 
-        try edits.acceptRecipients(folder: "work")
+        try acceptList(of: "work", edits)
         XCTAssertEqual(sync.reencryptReady, 1)
         XCTAssertEqual(sync.heldBack.count, 1, "Accepting alone does not release it")
         XCTAssertNil(sync.running, "Nothing starts by itself")
@@ -65,7 +65,7 @@ final class HeldBackModelTests: XCTestCase {
     /// starts a re-encrypt again, not a send or a check.
     func testACancelledReencryptIsRetriedAsAReencrypt() async throws {
         let (fixture, edits, sync) = try await heldBackChange()
-        try edits.acceptRecipients(folder: "work")
+        try acceptList(of: "work", edits)
         // The check kept the PIN: forgotten, so the re-encrypt waits for it.
         fixture.model.storeSession.keyPort.session()?.forgetPin()
         sync.startReencrypt()
@@ -99,7 +99,7 @@ final class HeldBackModelTests: XCTestCase {
         XCTAssertEqual(sync.reencryptReady, 0)
         sync.check()
         await waitFor("the check to start") { sync.running == .refresh }
-        try edits.acceptRecipients(folder: "work")
+        try acceptList(of: "work", edits)
         sync.cancelSheet()
         XCTAssertNil(sync.running)
         XCTAssertEqual(sync.reencryptReady, 1, "The new list was heard during the check")
@@ -113,7 +113,12 @@ final class HeldBackModelTests: XCTestCase {
         let form = edits.addForm(folder: "work")
         await waitFor("who can open work") { form.folderWritable != nil }
         XCTAssertEqual(form.folderWritable, false, "Not before the new list is accepted")
-        try edits.acceptRecipients(folder: "work")
+        try acceptList(of: "work", edits)
         await waitFor("who can open work, read again") { form.folderWritable == true }
+    }
+
+    /// The person reads the list `folder` has now, and accepts it.
+    private func acceptList(of folder: String, _ edits: StoreEdits) throws {
+        try edits.acceptRecipients(folder: folder, shown: edits.writer.folderRecipients(folder: folder).lines)
     }
 }

@@ -7,7 +7,7 @@ import Observation
 final class ChangeQueue {
     /// Newest first.
     private(set) var unpushed: [QueueItem] = []
-    /// Why the queue could not be read or changed, said on the list.
+    /// Why the queue could not be read, said on the list.
     private(set) var problem: String?
     /// The last read failed: `unpushed` is what was read before.
     private(set) var unreadable = false
@@ -43,44 +43,23 @@ final class ChangeQueue {
         }
     }
 
-    /// Takes back the newest change. `false`, with `problem` said, if it
-    /// failed.
-    @discardableResult
-    func undoLast() -> Bool {
-        change { sync in try ChangeQueue.touched(sync.undoLast()) }
+    /// Takes back the newest change.
+    func undoLast() throws {
+        try change { try $0.undoLast() }
     }
 
-    @discardableResult
-    func discard(_ id: String) -> Bool {
-        change { sync in try ChangeQueue.touched(sync.discard(id: id)) }
+    func discard(_ id: String) throws {
+        try change { try $0.discard(id: id) }
     }
 
-    @discardableResult
-    func discardAll() -> Bool {
-        let entries = unpushed.map(\.entry)
-        return change { sync in
-            try sync.discardAll()
-            return entries
-        }
-    }
-
-    /// The entries the changes `items` took back touched.
-    private static func touched(_ items: [QueueItem]) -> [String] {
-        items.flatMap { [$0.previous, $0.entry].compactMap { $0 } }
+    func discardAll() throws {
+        try change { try $0.discardAll() }
     }
 
     /// Every change to the queue: it takes the store lock, so it runs
-    /// inside background time (`BackgroundTime`). `run` gives the entries
-    /// it touched.
-    private func change(_ run: (StoreSync) throws -> [String]) -> Bool {
-        let entries: [String]
-        do {
-            entries = try BackgroundTime.run("Change") { try run(sync) }
-        } catch {
-            problem = describe(error)
-            return false
-        }
-        live.announce(.wrote(entries: entries, renamed: nil))
-        return true
+    /// inside background time (`BackgroundTime`).
+    private func change<T>(_ run: (StoreSync) throws -> T) throws {
+        _ = try BackgroundTime.run("Change") { try run(sync) }
+        live.announce(.wrote(renamed: nil))
     }
 }
