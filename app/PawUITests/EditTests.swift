@@ -242,7 +242,8 @@ final class EditTests: PawUITestCase {
     }
 
     func testDeletingAnEntryRemovesItAndUndoBringsItBack() {
-        launch()
+        // The toast's own 8 seconds can pass before a slow machine taps it.
+        launch(extra: ["-pawSimUndoSecs", "600"])
         tap("folder-web")
         openWithKey("example.com")
         tap("entry-more")
@@ -252,11 +253,9 @@ final class EditTests: PawUITestCase {
         snapshot("delete-confirm")
         tap("entry-delete-confirm")
 
-        // Undo first: the toast lasts 8 seconds, and each look takes a
-        // moment on a slow machine.
-        let undo = expect("action-toast-button")
         expectLabel("action-toast-message", contains: "Deleted example.com.")
-        undo.tap()
+        expectGone("entry-example.com")
+        tapWhenHittable(element("action-toast-button"), "Undo")
         expect("entry-example.com")
         expectLabel("sim-last-app-toast", contains: "example.com is back.")
     }
