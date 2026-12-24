@@ -199,7 +199,7 @@ enum BackgroundRefresh {
         return BackgroundRun(record: .init(at: at, outcome: outcome), changed: changed, needsLook: needsLook)
     }
 
-    private static func record(_ run: BackgroundRun) {
+    static func record(_ run: BackgroundRun) {
         let defaults = UserDefaults.standard
         defaults.set(run.record.at.timeIntervalSince1970, forKey: atKey)
         defaults.set(run.outcome.rawValue, forKey: resultKey)

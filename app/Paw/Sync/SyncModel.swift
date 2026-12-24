@@ -322,11 +322,11 @@ final class SyncModel {
     /// check found something only the person can decide (two versions
     /// kept, a delete that didn't happen, a changed list of keys). With the
     /// sign-in, no key, it is checked for again, so it comes up as a check
-    /// from the pill would bring it up. Without the sign-in it waits for
-    /// a tap.
+    /// from the pill would bring it up. Without the sign-in, or if it has
+    /// ended, it waits for a tap: the key is never asked for by itself.
     private func checkWhatTheBackgroundLeft() {
         if checksWithSignIn {
-            checkWithSignIn()
+            checkWithSignIn(orWithKey: false)
         }
     }
 
@@ -357,25 +357,24 @@ final class SyncModel {
         if checkNeedsKey {
             start(.refresh)
         } else {
-            checkWithSignIn()
+            checkWithSignIn(orWithKey: true)
         }
     }
 
     /// Fetches over HTTPS with the sign-in and integrates as the key's
     /// check does, with no key sheet. Sends nothing. If the sign-in has
-    /// ended, the check goes on with the key, and the key sheet says why.
-    private func checkWithSignIn() {
+    /// ended, the check goes on with the key when `orWithKey`, and the key
+    /// sheet says why; otherwise it has failed.
+    private func checkWithSignIn(orWithKey: Bool) {
         guard running == nil, !accepting, let gitHub else { return }
-        failure = nil
-        running = .refresh
-        progress = nil
+        taskStarting(.refresh)
         keyPathNote = nil
         gitHub.run({ try $0.refreshStore() }) { [weak self] checked in
-            self?.checkedWithSignIn(checked)
+            self?.checkedWithSignIn(checked, orWithKey: orWithKey)
         }
     }
 
-    private func checkedWithSignIn(_ result: Result<SyncReport, Error>) {
+    private func checkedWithSignIn(_ result: Result<SyncReport, Error>, orWithKey: Bool) {
         running = nil
         switch result {
         case .success(let report):
@@ -384,7 +383,7 @@ final class SyncModel {
                 statusUp = true
             }
         case .failure(let error):
-            if case .Fault(.remote(let failure))? = error as? SyncError, signInEnded(failure) {
+            if orWithKey, case .Fault(.remote(let failure))? = error as? SyncError, signInEnded(failure) {
                 start(.refresh)
                 keyPathNote = "Your GitHub sign-in ended, so this check uses your key."
                 return
