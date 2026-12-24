@@ -63,7 +63,7 @@ targets:
         # Settings › About › Build (Paw/BuildStamp.swift).
         PawCommit: $(PAW_COMMIT)
         PawConfiguration: $(CONFIGURATION)
-        NSFaceIDUsageDescription: "Face ID opens an entry you recently opened with your key, until the time you chose runs out. Your passcode cannot be used instead."
+        NSFaceIDUsageDescription: "Face ID opens an entry you recently opened with your key. Your passcode cannot be used instead."
         # The background check with the GitHub sign-in (Paw/Sync/BackgroundRefresh.swift).
         BGTaskSchedulerPermittedIdentifiers:
           - com.marktoda.paw.refresh
