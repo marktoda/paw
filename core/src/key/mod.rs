@@ -117,6 +117,10 @@ pub enum KeyError {
     /// and paw logs in with Ed25519 only.
     #[error("this key's authentication key is {algorithm}, not Ed25519")]
     AuthenticationKeyNotEd25519 { algorithm: String },
+    /// paw cannot follow the key's PIN KDF, or could not read what it is.
+    /// The key was sent no PIN.
+    #[error("this key uses a PIN setting (KDF) that paw doesn't support yet: {detail}")]
+    PinKdfUnsupported { detail: String },
     /// The entry file could not be read or parsed. `detail` never holds
     /// entry contents.
     #[error("the entry can't be read: {detail}")]

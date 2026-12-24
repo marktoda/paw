@@ -504,7 +504,6 @@ fn a_pin_kdf_paw_does_not_support_stops_setup_at_your_key_before_any_pin() {
         let session = port.plugged_in(sim.clone()).unwrap();
         let status = session.pin_kdf();
         assert_eq!((status.enabled, status.supported), (enabled, supported), "{algorithm:?}");
-        assert_eq!(status.detail.is_some(), !supported);
 
         let dir = tempfile::tempdir().unwrap();
         let setup = Setup::open(dir.path().to_string_lossy().into_owned()).unwrap();
@@ -512,7 +511,7 @@ fn a_pin_kdf_paw_does_not_support_stops_setup_at_your_key_before_any_pin() {
         if supported {
             assert!(matches!(read, Ok(SetupState::Address { .. })), "{read:?}");
         } else {
-            assert!(matches!(&read, Err(SetupError::UnusableKey { reason: UnusableKeyReason::PinKdfUnsupported { .. } })), "{read:?}");
+            assert!(matches!(&read, Err(SetupError::UnusableKey { reason: UnusableKeyReason::Key { error: KeyError::PinKdfUnsupported { .. } } })), "{read:?}");
             assert_eq!(setup.state(), SetupState::ReadKey);
         }
         assert_eq!(sim.verify_attempts() + sim.pin_queries(), 0);

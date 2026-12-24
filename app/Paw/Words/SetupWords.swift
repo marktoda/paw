@@ -140,12 +140,11 @@ enum SetupWords {
         switch reason {
         case .key(let error):
             let words = KeyErrorWords(error, entry: StoreWords.asEntry, table: .setup)
-            return SetupProblem(problem: words.problem, nextStep: words.nextStep)
-        case .pinKdfUnsupported(let detail):
-            return SetupProblem(
-                problem: "paw doesn't support this key's PIN setting yet",
-                nextStep: "It has KDF turned on. No PIN try was used.",
-                details: detail.map { [$0] } ?? [])
+            var problem = SetupProblem(problem: words.problem, nextStep: words.nextStep)
+            if case .PinKdfUnsupported(let detail) = error {
+                problem.details = [detail]
+            }
+            return problem
         case .cardKeyMismatch:
             return SetupProblem(
                 problem: "This key can't be used",

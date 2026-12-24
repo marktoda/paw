@@ -18,8 +18,10 @@ pub(crate) enum PinKdf {
     Plain,
     /// Iterated and salted S2K, hashing `count` bytes of salt and PIN.
     IterSalted { hash: u8, count: u32, salt: Vec<u8> },
-    /// A KDF paw does not support: no VERIFY may be sent.
-    Unsupported(String),
+}
+
+fn unsupported(detail: impl Into<String>) -> KeyError {
+    KeyError::PinKdfUnsupported { detail: detail.into() }
 }
 
 /// The KDF algorithm paw follows: iterated and salted S2K.
@@ -54,20 +56,20 @@ fn next_tlv(bytes: &[u8]) -> Option<(u16, &[u8], &[u8])> {
 }
 
 impl PinKdf {
-    /// Reads the card's KDF data object. A card that has none (it answers
-    /// GET DATA that the data is not found) takes the PIN as typed. Any
-    /// other refusal leaves paw not knowing how to send the PIN, so it sends
-    /// none.
-    pub(crate) fn read(wire: &Wire) -> Result<Self, KeyError> {
+    /// Reads the card's KDF data object; `Ok(Err(_))` says why the card can
+    /// be sent no PIN. A card that has none (it answers GET DATA that the
+    /// data is not found) takes the PIN as typed. Any other refusal leaves
+    /// paw not knowing how to send the PIN, so it sends none.
+    pub(crate) fn read(wire: &Wire) -> Result<Result<Self, KeyError>, KeyError> {
         let (body, sw) = wire.send(&apdu::READ_KDF)?;
         Ok(match sw {
             apdu::SW_OK => Self::parse(&body),
-            apdu::SW_DATA_NOT_FOUND | apdu::SW_NOT_FOUND => Self::Plain,
-            sw => Self::Unsupported(format!("the key's KDF setting could not be read ({sw:04X})")),
+            apdu::SW_DATA_NOT_FOUND | apdu::SW_NOT_FOUND => Ok(Self::Plain),
+            sw => Err(unsupported(format!("the key's KDF setting could not be read ({sw:04X})"))),
         })
     }
 
-    pub(crate) fn parse(body: &[u8]) -> Self {
+    pub(crate) fn parse(body: &[u8]) -> Result<Self, KeyError> {
         // Some cards wrap the contents in the `F9` tag itself.
         let mut fields = match next_tlv(body) {
             Some((tag, inner, _)) if tag == u16::from(apdu::KDF) => inner,
@@ -76,7 +78,7 @@ impl PinKdf {
         let (mut algorithm, mut hash, mut count, mut salt) = (None, None, None, None);
         while !fields.is_empty() {
             let Some((tag, value, rest)) = next_tlv(fields) else {
-                return Self::Unsupported("the key's KDF setting cannot be read".into());
+                return Err(unsupported("the key's KDF setting cannot be read"));
             };
             match (tag, value) {
                 (0x81, [a]) => algorithm = Some(*a),
@@ -88,22 +90,21 @@ impl PinKdf {
             fields = rest;
         }
         match (algorithm, hash, count, salt) {
-            (None | Some(0), ..) => Self::Plain,
-            (Some(ITER_SALTED), Some(hash @ (SHA256 | SHA512)), Some(count), Some(salt)) => Self::IterSalted { hash, count, salt },
-            (Some(ITER_SALTED), ..) => Self::Unsupported("the key's PIN KDF uses a hash or setting paw does not support".into()),
-            (Some(other), ..) => Self::Unsupported(format!("the key's PIN KDF (algorithm {other}) is not supported")),
+            (None | Some(0), ..) => Ok(Self::Plain),
+            (Some(ITER_SALTED), Some(hash @ (SHA256 | SHA512)), Some(count), Some(salt)) => Ok(Self::IterSalted { hash, count, salt }),
+            (Some(ITER_SALTED), ..) => Err(unsupported("the key's PIN KDF uses a hash or setting paw does not support")),
+            (Some(other), ..) => Err(unsupported(format!("the key's PIN KDF (algorithm {other}) is not supported"))),
         }
     }
 
     /// What VERIFY carries for `pin`.
-    pub(crate) fn derive(&self, pin: &[u8]) -> Result<Zeroizing<Vec<u8>>, KeyError> {
+    pub(crate) fn derive(&self, pin: &[u8]) -> Zeroizing<Vec<u8>> {
         match self {
-            Self::Plain => Ok(Zeroizing::new(pin.to_vec())),
-            Self::IterSalted { hash, count, salt } => Ok(match *hash {
+            Self::Plain => Zeroizing::new(pin.to_vec()),
+            Self::IterSalted { hash, count, salt } => match *hash {
                 SHA256 => iter_salted::<Sha256>(pin, salt, *count),
                 _ => iter_salted::<Sha512>(pin, salt, *count),
-            }),
-            Self::Unsupported(why) => Err(unsupported(why)),
+            },
         }
     }
 }
@@ -118,23 +119,6 @@ pub struct PinKdfStatus {
     /// paw can send the PIN the way this card wants it. `false` means paw
     /// must not ask for the PIN at all: setup stops at "Your key".
     pub supported: bool,
-    /// Why not, when not supported.
-    pub detail: Option<String>,
-}
-
-impl PinKdf {
-    pub(crate) fn status(&self) -> PinKdfStatus {
-        match self {
-            Self::Plain => PinKdfStatus { enabled: false, supported: true, detail: None },
-            Self::IterSalted { .. } => PinKdfStatus { enabled: true, supported: true, detail: None },
-            Self::Unsupported(why) => PinKdfStatus { enabled: true, supported: false, detail: Some(why.clone()) },
-        }
-    }
-}
-
-/// The refusal for a card whose KDF paw cannot follow. No VERIFY was sent.
-pub(crate) fn unsupported(why: &str) -> KeyError {
-    KeyError::Reader { detail: format!("{why}; paw has not sent it the PIN, so no try was used") }
 }
 
 /// RFC 4880 3.7.1.3: `salt || pin` repeated until `count` bytes are hashed,
@@ -162,7 +146,7 @@ mod tests {
     #[test]
     fn derives_the_specifications_example() {
         let kdf = PinKdf::IterSalted { hash: SHA256, count: 100_000, salt: b"01234567".to_vec() };
-        let derived = kdf.derive(b"123456").unwrap();
+        let derived = kdf.derive(b"123456");
         assert_eq!(
             derived.as_slice(),
             [
@@ -178,14 +162,14 @@ mod tests {
             0x81, 0x01, 0x03, 0x82, 0x01, 0x08, 0x83, 0x04, 0x00, 0x01, 0x86, 0xA0, 0x84, 0x02, 0xAA, 0xBB,
         ];
         let expected = PinKdf::IterSalted { hash: SHA256, count: 100_000, salt: vec![0xAA, 0xBB] };
-        assert_eq!(PinKdf::parse(&object), expected);
+        assert_eq!(PinKdf::parse(&object).unwrap(), expected);
         let mut wrapped = vec![0xF9, object.len() as u8];
         wrapped.extend(object);
-        assert_eq!(PinKdf::parse(&wrapped), expected);
-        assert_eq!(PinKdf::parse(&[0x81, 0x01, 0x00]), PinKdf::Plain);
-        assert_eq!(PinKdf::parse(&[]), PinKdf::Plain);
-        assert!(matches!(PinKdf::parse(&[0x81, 0x01, 0x03, 0x82, 0x01, 0x09]), PinKdf::Unsupported(_)));
-        assert!(matches!(PinKdf::parse(&[0x81, 0x01, 0x07]), PinKdf::Unsupported(_)));
-        assert!(matches!(PinKdf::parse(&[0x81, 0x05]), PinKdf::Unsupported(_)));
+        assert_eq!(PinKdf::parse(&wrapped).unwrap(), expected);
+        assert_eq!(PinKdf::parse(&[0x81, 0x01, 0x00]).unwrap(), PinKdf::Plain);
+        assert_eq!(PinKdf::parse(&[]).unwrap(), PinKdf::Plain);
+        assert!(matches!(PinKdf::parse(&[0x81, 0x01, 0x03, 0x82, 0x01, 0x09]), Err(KeyError::PinKdfUnsupported { .. })));
+        assert!(matches!(PinKdf::parse(&[0x81, 0x01, 0x07]), Err(KeyError::PinKdfUnsupported { .. })));
+        assert!(matches!(PinKdf::parse(&[0x81, 0x05]), Err(KeyError::PinKdfUnsupported { .. })));
     }
 }
