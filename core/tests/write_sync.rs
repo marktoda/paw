@@ -17,14 +17,14 @@ use paw_core::files::content_id;
 use paw_core::entry::EntryDoc;
 use paw_core::key::KeyError;
 use paw_core::sim::SimulatedKey;
+use paw_core::sim::fixture::other_key_fingerprint_hex;
 use paw_core::sync::operation::SyncState;
 use paw_core::task::TaskFailure;
 use paw_core::sync::{ChangeKind, Connection, Integration, queue};
 use paw_core::lock::StoreDirs;
 use paw_core::write::{Draft, Keyring, WriteStore, held_back};
-use pgp::types::KeyDetails;
 use key_common::{PIN, decrypt, decrypt_text, signer};
-use support::{GitServer, git, move_entry};
+use support::{GitServer, git, move_entry, new_entry};
 
 fn card() -> Arc<SimulatedKey> {
     SimulatedKey::new(PIN.into(), false, 50)
@@ -32,10 +32,6 @@ fn card() -> Arc<SimulatedKey> {
 
 fn encrypted(text: &str) -> Vec<u8> {
     paw_core::sim::fixture::encrypt(&[card().decryption_key().unwrap()], text.as_bytes()).unwrap()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02X}")).collect()
 }
 
 struct World {
@@ -99,7 +95,7 @@ fn world() -> World {
 
     let card_fpr = w.card.fingerprint_hex();
     let other = paw_core::sim::fixture::other_key().unwrap();
-    let other_fpr = hex(other.fingerprint().as_bytes());
+    let other_fpr = other_key_fingerprint_hex().unwrap();
     w.desktop_push(
         &[
             (".gpg-id", format!("{card_fpr}\n").into_bytes()),
@@ -120,13 +116,6 @@ fn world() -> World {
     keyring.pin_card_key(&w.store().exclusive().unwrap(), &other).unwrap();
     keyring.accept_all_recipients_at_setup(&w.store().exclusive().unwrap()).unwrap();
     w
-}
-
-fn new_entry(folder: &str, name: &str, password: &str) -> Draft {
-    let mut draft = Draft::new(folder);
-    draft.set_name(name);
-    draft.set_password(password);
-    draft
 }
 
 /// Add, edit, delete, rename, and move to other recipients.
@@ -218,7 +207,7 @@ fn a_waiting_change_is_not_pushed_after_its_recipients_changed() {
     assert!(held_back::held_back(&w.store()).unwrap().is_empty());
     // Meanwhile the desktop adds a recipient for the whole store.
     let card_fpr = w.card.fingerprint_hex();
-    let other_fpr = hex(paw_core::sim::fixture::other_key().unwrap().fingerprint().as_bytes());
+    let other_fpr = other_key_fingerprint_hex().unwrap();
     w.desktop_push(&[(".gpg-id", format!("{card_fpr}\n{other_fpr}\n").into_bytes())], "Add a recipient.");
     let desktop_tip = w.server.tip();
     let send = || steps::sync(&w.server.remote(), &signer(&w.card), &w.store(), true).unwrap();
@@ -260,7 +249,7 @@ fn a_waiting_change_is_not_pushed_after_its_recipients_changed() {
 /// The desktop adds the fixture's other key to the whole store.
 fn add_a_recipient(w: &World) -> (String, String) {
     let card_fpr = w.card.fingerprint_hex();
-    let other_fpr = hex(paw_core::sim::fixture::other_key().unwrap().fingerprint().as_bytes());
+    let other_fpr = other_key_fingerprint_hex().unwrap();
     w.desktop_push(&[(".gpg-id", format!("{card_fpr}\n{other_fpr}\n").into_bytes())], "Add a recipient.");
     w.pull();
     (card_fpr, other_fpr)
@@ -407,7 +396,7 @@ fn key_counts(w: &World, path: &str) -> Vec<usize> {
 /// queue is sent.
 fn personal_gets_two_keys_then_reencrypt(w: &World, expected: u32) {
     let card_fpr = w.card.fingerprint_hex();
-    let other_fpr = hex(paw_core::sim::fixture::other_key().unwrap().fingerprint().as_bytes());
+    let other_fpr = other_key_fingerprint_hex().unwrap();
     w.desktop_push(&[("Personal/.gpg-id", format!("{card_fpr}\n{other_fpr}\n").into_bytes())], "Personal.");
     w.pull();
     Keyring::open(&w.store()).unwrap().accept_recipients(&w.store().exclusive().unwrap(), "Personal").unwrap();
@@ -457,7 +446,7 @@ fn a_rename_chain_through_another_scope_is_re_encrypted_only_there() {
     assert_eq!(key_counts(&w, "Work/a.gpg"), [1]);
 
     let card_fpr = w.card.fingerprint_hex();
-    let other_fpr = hex(paw_core::sim::fixture::other_key().unwrap().fingerprint().as_bytes());
+    let other_fpr = other_key_fingerprint_hex().unwrap();
     w.desktop_push(&[("Personal/.gpg-id", format!("{card_fpr}\n{other_fpr}\n").into_bytes())], "Personal.");
     w.pull();
     Keyring::open(&w.store()).unwrap().accept_recipients(&w.store().exclusive().unwrap(), "Personal").unwrap();

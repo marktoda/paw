@@ -12,17 +12,7 @@ use paw_core::key::{KeyError, KeyIdentity, KeyPort, enrolment};
 use paw_core::task::LoginPurpose;
 use paw_core::task::KeyTaskState;
 use paw_core::sim::copies::SimClock;
-use paw_core::sim::{SimOptions, SimTouch, SimulatedKey};
-
-fn other_key() -> Arc<SimulatedKey> {
-    SimulatedKey::other_with_options(SimOptions {
-        pin: PIN.into(),
-        decrypt_touch: false,
-        auth_touch: false,
-        touch_timeout: WAIT,
-        extended_length: false,
-    })
-}
+use paw_core::sim::{SimTouch, SimulatedKey};
 
 fn identity(sim: &SimulatedKey, serial: &str) -> KeyIdentity {
     KeyIdentity {

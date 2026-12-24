@@ -25,8 +25,8 @@ use paw_core::sync::queue;
 use paw_core::write::held_back::{self, LeftHeldBack, LeftReason, ReencryptReport};
 use paw_core::sync::{ChangeKind, Connection};
 use paw_core::lock::StoreDirs;
-use paw_core::write::{Draft, Keyring, WriteStore};
-use support::{GitServer, git, move_entry};
+use paw_core::write::{Keyring, WriteStore};
+use support::{GitServer, git, move_entry, new_entry};
 
 /// A fingerprint no key paw has is for.
 const UNKNOWN: &str = "0123456789ABCDEF0123456789ABCDEF01234567";
@@ -73,10 +73,7 @@ impl World {
     }
 
     fn save(&self, folder: &str, name: &str, password: &str) {
-        let mut draft = Draft::new(folder);
-        draft.set_name(name);
-        draft.set_password(password);
-        WriteStore::open(self.state.path()).save(&draft).unwrap();
+        WriteStore::open(self.state.path()).save(&new_entry(folder, name, password)).unwrap();
     }
 
     /// The desktop gives `folder` the lines `lines`, the phone pulls and,

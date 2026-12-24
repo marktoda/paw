@@ -17,8 +17,6 @@ use paw_core::sim::remote::steps;
 use paw_core::github::{
     BackgroundOutcome, GitHubAccount, GitHubError, RefreshDecision, RefreshStep, RepositoryList, SignInState,
 };
-use paw_core::setup::Setup;
-use paw_core::task::{KeyOutcome, KeyTaskState};
 use paw_core::setup::SetupState;
 use paw_core::sim::SimulatedKey;
 use paw_core::sim::github::{SIM_CLIENT_ID, SIM_USER_CODE, SimBystander, SimDeviceOutcome, SimGitHub, SimPollClock, SimTokenVault};
@@ -28,9 +26,8 @@ use paw_core::fault::Fault;
 use paw_core::remote::RemoteFailure;
 use paw_core::sync::{self, SyncError};
 
-use key_common::{Driver, finish, port_with, signer_with};
+use key_common::{PIN, SetupRig, signer};
 
-const PIN: &str = "123456";
 const REPOSITORY: &str = "you/password-store";
 const NEW_ENTRY: &str = "web/new-site.gpg";
 
@@ -106,20 +103,9 @@ impl World {
         };
         assert_eq!(repositories[0].full_name, REPOSITORY);
         let address = self.account.select_repository(REPOSITORY).unwrap();
-        let port = port_with(&self.key);
-        let setup = Setup::open(self.state_dir().to_string_lossy().into_owned()).unwrap();
-        setup.read_key_from_session(port.session().unwrap()).unwrap();
-        setup.set_address(address).unwrap();
-        let SetupState::ConfirmHost { fingerprint, .. } = setup.check_host().unwrap() else {
-            panic!("expected ConfirmHost");
-        };
-        setup.confirm_host(fingerprint).unwrap();
-        let driver = Driver::helpful(PIN, &self.key);
-        let task = setup.clone().download_with_key(port, driver.clone());
-        driver.drive(&task);
-        let done = finish(&task);
-        assert!(matches!(done, KeyTaskState::Done { outcome: KeyOutcome::SignedIn }), "{done:?}");
-        let state = setup.state();
+        let rig = SetupRig::in_dir(&self.key, self.state_dir(), address);
+        rig.at_need_pin();
+        let state = rig.download().unwrap();
         assert!(matches!(state, SetupState::TestDecrypt { .. }), "{state:?}");
     }
 
@@ -202,14 +188,14 @@ fn contains(haystack: &[u8], needle: &str) -> bool {
 fn ssh_twin(w: &World) -> tempfile::TempDir {
     let twin = tempfile::tempdir().unwrap();
     let remote = w.remote.remote().unwrap();
-    let signer = signer_with(&w.key, PIN);
+    let signer = signer(&w.key);
     let connection = sync::Connection::open(&remote, &signer).unwrap();
     steps::clone(&connection, &remote, &StoreDirs::new(twin.path())).unwrap();
     twin
 }
 
 fn ssh_refresh(w: &World, twin: &Path) -> Result<operation::SyncReport, SyncError> {
-    let signer = signer_with(&w.key, PIN);
+    let signer = signer(&w.key);
     steps::sync(&w.remote.remote().unwrap(), &signer, &StoreDirs::new(twin), false).map_err(key_common::sync_failure)
 }
 
@@ -785,11 +771,6 @@ fn a_redirect_to_another_host_is_not_followed_and_carries_no_token() {
     let error = w.account.refresh_store().unwrap_err();
     assert!(error.to_string().contains("another address"), "{error}");
     assert_eq!(elsewhere.request_count(), 0);
-    for request in elsewhere.requests() {
-        for token in w.tokens() {
-            assert!(!request.contains(&token));
-        }
-    }
     assert_eq!(w.head(), head);
 }
 
@@ -937,6 +918,8 @@ fn a_stalled_transfer_ends_by_the_deadline() {
     let started = std::time::Instant::now();
     let report = w.account.background_refresh_with(secs(2), &|_| false);
     let took = started.elapsed();
+    // It was the transfer that ran out of time, not a step before it.
+    wait_for_stalled_pack(&w);
     w.github.release_packs();
 
     assert_eq!(report.outcome, BackgroundOutcome::OutOfTime, "{report:?}");

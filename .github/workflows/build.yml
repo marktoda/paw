@@ -29,12 +29,17 @@ jobs:
         with:
           workspaces: core
       # Two tests check a hostile remote on a file system that ignores case,
-      # which they mount in a user namespace. They skip where that is refused.
+      # which they mount in a user namespace. They skip where that is refused,
+      # unless PAW_TEST_REQUIRE_CASEFOLD is set.
       - name: Allow user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Test the core
+        env:
+          PAW_TEST_REQUIRE_CASEFOLD: 1
         run: cargo test --manifest-path core/Cargo.toml
       - name: Test the core without the simulation
+        env:
+          PAW_TEST_REQUIRE_CASEFOLD: 1
         run: cargo test --manifest-path core/Cargo.toml --no-default-features --target-dir core/target/no-sim
       - name: Generate the Swift bindings
         run: scripts/build-core.sh --bindings-only

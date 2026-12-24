@@ -5,11 +5,10 @@
 
 #![cfg(feature = "sim")]
 
-use std::io::Write;
-use std::process::{Command, Stdio};
-use std::sync::Arc;
-
 mod key_common;
+mod support;
+
+use std::sync::Arc;
 
 use paw_core::fingerprint::Fingerprint;
 use paw_core::recipients::{Access, EntryRecipients, Recipient, entry_recipients, key_access};
@@ -21,6 +20,7 @@ use pgp::composed::{KeyType, SecretKeyParamsBuilder, SignedPublicSubKey};
 use pgp::packet::{KeyFlags, PubKeyInner, PublicSubkey};
 use pgp::ser::Serialize;
 use pgp::types::{KeyDetails, Password};
+use support::gpg::Gpg;
 
 const ENTRY: &str = "correct horse battery staple\nlogin: you@example.com\n";
 const LAPTOP: &str = "laptop@example.com";
@@ -94,74 +94,12 @@ fn card_certificate() -> Vec<u8> {
     certificate.to_bytes().unwrap()
 }
 
-/// A GnuPG home that exists for one test.
-struct Gpg {
-    home: tempfile::TempDir,
-}
-
-impl Gpg {
-    fn command(&self, program: &str) -> Command {
-        let mut command = Command::new(program);
-        command.env("GNUPGHOME", self.home.path()).env_remove("GPG_AGENT_INFO");
-        command
-    }
-
-    fn run(&self, args: &[&str], input: &[u8]) -> Vec<u8> {
-        let mut child = self
-            .command("gpg")
-            .args(["--batch", "--quiet", "--no-tty", "--yes", "--trust-model", "always"])
-            .args(["--pinentry-mode", "loopback", "--passphrase", ""])
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("gpg is installed (it is in the dev shell)");
-        child.stdin.take().unwrap().write_all(input).unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert!(
-            output.status.success(),
-            "gpg {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        output.stdout
-    }
-
-    /// Fingerprint of the encryption subkey of the key called `email`:
-    /// what a recipient packet names.
-    fn encryption_fingerprint(&self, email: &str) -> String {
-        let listing = self.run(&["--list-keys", "--with-colons", "--with-subkey-fingerprint", email], b"");
-        let listing = String::from_utf8(listing).unwrap();
-        let mut lines = listing.lines().skip_while(|line| !line.starts_with("sub:"));
-        lines
-            .find(|line| line.starts_with("fpr:"))
-            .and_then(|line| line.split(':').nth(9))
-            .unwrap_or_else(|| panic!("no encryption subkey for {email} in:\n{listing}"))
-            .to_owned()
-    }
-
-    fn encrypt(&self, recipients: &[&str], extra: &[&str]) -> Vec<u8> {
-        let mut args = vec!["--encrypt"];
-        for recipient in recipients {
-            args.extend(["--recipient", recipient]);
-        }
-        args.extend(extra);
-        self.run(&args, ENTRY.as_bytes())
-    }
-}
-
-impl Drop for Gpg {
-    fn drop(&mut self) {
-        let _ = self.command("gpgconf").args(["--kill", "all"]).output();
-    }
-}
-
 /// A GnuPG home of the test's own: two generated keys, as on a laptop with
 /// a backup key, and the simulated card's certificate imported.
 fn gpg_home() -> Gpg {
-    let gpg = Gpg { home: tempfile::tempdir().unwrap() };
+    let gpg = Gpg::new();
     for email in [LAPTOP, BACKUP] {
-        gpg.run(&["--quick-generate-key", email, "future-default", "default", "never"], b"");
+        gpg.generate(email);
     }
     gpg.run(&["--import"], &card_certificate());
     gpg
@@ -186,7 +124,7 @@ fn the_card_reports_the_fingerprint_that_entries_name() {
 #[test]
 fn an_entry_from_gnupg_for_the_card_can_be_opened_and_really_opens() {
     let gpg = gpg_home();
-    let entry = gpg.encrypt(&[CARD], &[]);
+    let entry = gpg.encrypt(&[CARD], &[], ENTRY.as_bytes());
 
     assert_eq!(entry_recipients(&entry).unwrap(), named(vec![key_id(&card_fingerprint())]));
     assert_eq!(access(&entry, &card_fingerprint()), Access::CanOpen);
@@ -198,7 +136,7 @@ fn an_entry_from_gnupg_for_the_card_can_be_opened_and_really_opens() {
 fn an_entry_for_another_key_is_refused_with_that_keys_id() {
     let gpg = gpg_home();
     let laptop = gpg.encryption_fingerprint(LAPTOP);
-    let entry = gpg.encrypt(&[LAPTOP], &[]);
+    let entry = gpg.encrypt(&[LAPTOP], &[], ENTRY.as_bytes());
 
     assert_eq!(entry_recipients(&entry).unwrap(), named(vec![key_id(&laptop)]));
     assert_eq!(
@@ -215,14 +153,14 @@ fn an_entry_for_two_keys_opens_with_either_and_lists_both() {
     let laptop = gpg.encryption_fingerprint(LAPTOP);
     let backup = gpg.encryption_fingerprint(BACKUP);
 
-    let with_card = gpg.encrypt(&[LAPTOP, CARD], &[]);
+    let with_card = gpg.encrypt(&[LAPTOP, CARD], &[], ENTRY.as_bytes());
     let listed = entry_recipients(&with_card).unwrap();
     assert_eq!(listed.keys.len(), 2);
     assert!(listed.keys.contains(&key_id(&laptop)) && listed.keys.contains(&key_id(&card_fingerprint())));
     assert_eq!(access(&with_card, &card_fingerprint()), Access::CanOpen);
     assert_eq!(access(&with_card, &laptop), Access::CanOpen);
 
-    let without_card = gpg.encrypt(&[LAPTOP, BACKUP], &[]);
+    let without_card = gpg.encrypt(&[LAPTOP, BACKUP], &[], ENTRY.as_bytes());
     let Access::NotForThisKey { recipients } = access(&without_card, &card_fingerprint()) else {
         panic!("the card is not a recipient");
     };
@@ -234,8 +172,7 @@ fn an_entry_for_two_keys_opens_with_either_and_lists_both() {
 fn an_entry_from_paw_for_two_keys_lists_both_in_order() {
     let on_card = card().decryption_key().unwrap();
     let other = paw_core::sim::fixture::other_key().unwrap();
-    let other_fingerprint: String =
-        other.fingerprint().as_bytes().iter().map(|b| format!("{b:02X}")).collect();
+    let other_fingerprint = paw_core::sim::fixture::other_key_fingerprint_hex().unwrap();
     let entry = encrypt(&[other, on_card], ENTRY.as_bytes()).unwrap();
 
     assert_eq!(
@@ -249,12 +186,12 @@ fn an_entry_from_paw_for_two_keys_lists_both_in_order() {
 #[test]
 fn hidden_recipients_are_reported_as_hidden() {
     let gpg = gpg_home();
-    let hidden = gpg.encrypt(&[LAPTOP], &["--throw-keyids"]);
+    let hidden = gpg.encrypt(&[LAPTOP], &["--throw-keyids"], ENTRY.as_bytes());
     assert_eq!(entry_recipients(&hidden).unwrap(), named(vec![Recipient::Hidden]));
     // Nothing says whose it is, so only a try can tell.
     assert_eq!(access(&hidden, &card_fingerprint()), Access::MightOpen);
 
-    let both_hidden = gpg.encrypt(&[LAPTOP, BACKUP], &["--throw-keyids"]);
+    let both_hidden = gpg.encrypt(&[LAPTOP, BACKUP], &["--throw-keyids"], ENTRY.as_bytes());
     assert_eq!(
         entry_recipients(&both_hidden).unwrap(),
         named(vec![Recipient::Hidden, Recipient::Hidden])
@@ -264,7 +201,7 @@ fn hidden_recipients_are_reported_as_hidden() {
 #[test]
 fn an_entry_locked_with_a_passphrase_is_told_apart() {
     let gpg = gpg_home();
-    let symmetric = gpg.run(&["--symmetric", "--passphrase", "hunter2"], ENTRY.as_bytes());
+    let symmetric = gpg.run(&["--symmetric", "--passphrase", "hunter2"], ENTRY.as_bytes()).stdout;
     assert_eq!(
         entry_recipients(&symmetric).unwrap(),
         EntryRecipients { keys: vec![], passphrase: true }
@@ -279,7 +216,8 @@ fn an_entry_locked_with_a_passphrase_is_told_apart() {
     let both = gpg.run(
         &["--symmetric", "--passphrase", "hunter2", "--encrypt", "--recipient", LAPTOP],
         ENTRY.as_bytes(),
-    );
+    )
+    .stdout;
     assert_eq!(
         entry_recipients(&both).unwrap(),
         EntryRecipients { keys: vec![key_id(&laptop)], passphrase: true }

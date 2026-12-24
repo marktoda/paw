@@ -26,14 +26,12 @@ use paw_core::store::PassStore;
 use paw_core::sim::copies::{SimClock, SimKeystore};
 use paw_core::sync::ChangeKind;
 use paw_core::sync::queue;
-use paw_core::lock::StoreDirs;
 use paw_core::write::{
-    DraftField, Draft, FolderRecipients, Keyring, LineStatus, WriteError, WriteStore,
+    DraftField, Draft, FolderRecipients, LineStatus, WriteError,
 };
 use pgp::packet::PublicKey;
-use pgp::types::KeyDetails;
 use key_common::{PIN, decrypt_text};
-use support::{git, move_entry};
+use support::{Store, git, move_entry, new_entry};
 
 const MARKER: &str = "PLAINTEXT-MARKER-5f1c";
 
@@ -49,41 +47,13 @@ fn card_key() -> PublicKey {
     card().decryption_key().unwrap()
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02X}")).collect()
-}
-
-/// A store cloned from a bare repository, its state directory around it
-/// (as setup lays it out: `state/repo`), and the card's key pinned.
-struct Store {
-    root: tempfile::TempDir,
-    state: PathBuf,
-    repo: PathBuf,
-}
-
 impl Store {
-    fn write(&self) -> WriteStore {
-        WriteStore::open(&self.state)
-    }
-
-    fn dirs(&self) -> StoreDirs {
-        StoreDirs::new(&self.state)
-    }
-
-    fn keyring(&self) -> Keyring {
-        Keyring::open(&self.dirs()).unwrap()
-    }
-
     fn git(&self, args: &[&str]) -> String {
         git(&self.repo, args)
     }
 
     fn head(&self) -> String {
         self.git(&["rev-parse", "HEAD"])
-    }
-
-    fn file(&self, entry: &str) -> Vec<u8> {
-        std::fs::read(self.repo.join(format!("{entry}.gpg"))).unwrap()
     }
 
     fn decrypt(&self, entry: &str) -> String {
@@ -114,30 +84,11 @@ impl Store {
     }
 }
 
-/// A store whose top `.gpg-id` is `gpg_id`, with `files` committed.
+/// [`support::store_with`], with the card's key pinned.
 fn store_with(gpg_id: &str, files: &[(&str, &[u8])]) -> Store {
-    let root = tempfile::tempdir().unwrap();
-    let bare = root.path().join("bare.git");
-    git(root.path(), &["init", "--quiet", "--bare", "--initial-branch=main", bare.to_str().unwrap()]);
-    let seed = root.path().join("seed");
-    git(root.path(), &["clone", "--quiet", bare.to_str().unwrap(), seed.to_str().unwrap()]);
-    std::fs::write(seed.join(".gpg-id"), gpg_id).unwrap();
-    for (path, contents) in files {
-        let file = seed.join(path);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, contents).unwrap();
-    }
-    git(&seed, &["add", "-A"]);
-    git(&seed, &["commit", "--quiet", "-m", "The store."]);
-    git(&seed, &["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
-
-    let state = root.path().join("state");
-    let repo = state.join(paw_core::files::layout::REPO);
-    git(root.path(), &["clone", "--quiet", bare.to_str().unwrap(), repo.to_str().unwrap()]);
-    let mut keyring = Keyring::open(&StoreDirs::new(&state)).unwrap();
-    keyring.pin_card_key(&StoreDirs::new(&state).exclusive().unwrap(), &card_key()).unwrap();
-    keyring.accept_all_recipients_at_setup(&StoreDirs::new(&state).exclusive().unwrap()).unwrap();
-    Store { root, state, repo }
+    let store = support::store_with(gpg_id, files);
+    store.pin(&card_key());
+    store
 }
 
 fn encrypted(text: &str) -> Vec<u8> {
@@ -154,13 +105,6 @@ fn store() -> Store {
             ("Work/Jira.gpg", &encrypted("jira-pw\n")),
         ],
     )
-}
-
-fn new_entry(folder: &str, name: &str, password: &str) -> Draft {
-    let mut draft = Draft::new(folder);
-    draft.set_name(name);
-    draft.set_password(password);
-    draft
 }
 
 fn open(s: &Store, entry: &str) -> Draft {
@@ -358,7 +302,7 @@ fn a_gpg_id_a_pull_removes_stops_saving_in_that_subtree_until_accepted() {
 fn nothing_is_saved_before_setup_accepts_who_can_open_the_store() {
     let s = store();
     std::fs::remove_file(s.state.join(paw_core::files::layout::RECIPIENTS)).unwrap();
-    s.keyring().pin_card_key(&s.dirs().exclusive().unwrap(), &card_key()).unwrap();
+    s.pin(&card_key());
     let head = s.head();
     assert!(matches!(s.write().save(&new_entry("Work", "a", "pw")).unwrap_err(), WriteError::RecipientsNotConfirmed));
     assert!(!s.write().folder_recipients("Work").unwrap().writable);
@@ -571,9 +515,9 @@ fn a_rename_onto_a_taken_name_is_refused() {
 fn store_with_shared_folder() -> (Store, String) {
     let s = store();
     let other = paw_core::sim::fixture::other_key().unwrap();
-    let other_fpr = hex(other.fingerprint().as_bytes());
+    let other_fpr = paw_core::sim::fixture::other_key_fingerprint_hex().unwrap();
     s.desktop("Shared/.gpg-id", format!("{}\n{other_fpr}\n", card().fingerprint_hex()).as_bytes());
-    s.keyring().pin_card_key(&s.dirs().exclusive().unwrap(), &other).unwrap();
+    s.pin(&other);
     // The folder arrived after setup: the person has seen and accepted it.
     s.keyring().accept_recipients(&s.dirs().exclusive().unwrap(), "Shared").unwrap();
     (s, other_fpr)

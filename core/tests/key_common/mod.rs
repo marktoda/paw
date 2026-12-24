@@ -1,15 +1,17 @@
 //! A plugged-in simulated key, a fixture store and a listener that records
 //! every stage, for the key session tests; and the key as other tests use
-//! it, through a session: a signer for git logins, and a decrypt.
+//! it, through a session: a signer for git logins, a decrypt, and setup.
 
 // Each test binary uses its own part of this.
 #![allow(dead_code)]
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use paw_core::copies::CopyCache;
 use paw_core::key::{KeyError, KeyPort};
+use paw_core::setup::{Setup, SetupError, SetupState};
 use paw_core::task::LoginPurpose;
 use paw_core::task::{KeyTask, KeyTaskState, TaskFailure};
 use paw_core::sim::copies::{SimClock, SimKeystore};
@@ -235,4 +237,114 @@ pub fn decrypt(sim: &Arc<SimulatedKey>, pin: &str, ciphertext: &[u8]) -> Result<
 /// [`decrypt`] of an entry that must open, as text.
 pub fn decrypt_text(sim: &Arc<SimulatedKey>, pin: &str, ciphertext: &[u8]) -> String {
     String::from_utf8(decrypt(sim, pin, ciphertext).unwrap()).unwrap()
+}
+
+/// Setup of the store at `address` in the state directory `dir`, with a key
+/// on `port` and `sim` the card to touch.
+pub struct SetupRig {
+    pub sim: Arc<SimulatedKey>,
+    pub port: Arc<KeyPort>,
+    pub dir: PathBuf,
+    pub setup: Arc<Setup>,
+    pub address: String,
+    _temporary: Option<tempfile::TempDir>,
+}
+
+impl SetupRig {
+    /// In a state directory of its own, with `sim` plugged in.
+    pub fn new(sim: &Arc<SimulatedKey>, address: String) -> Self {
+        Self::on_port(sim, port_with(sim), address)
+    }
+
+    /// In a state directory of its own, with what is plugged into `port`.
+    pub fn on_port(sim: &Arc<SimulatedKey>, port: Arc<KeyPort>, address: String) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = Self::open(sim, port, dir.path(), address);
+        Self { _temporary: Some(dir), ..rig }
+    }
+
+    /// In the state directory `dir`, with `sim` plugged in.
+    pub fn in_dir(sim: &Arc<SimulatedKey>, dir: &Path, address: String) -> Self {
+        Self::open(sim, port_with(sim), dir, address)
+    }
+
+    fn open(sim: &Arc<SimulatedKey>, port: Arc<KeyPort>, dir: &Path, address: String) -> Self {
+        Self { sim: sim.clone(), port, dir: dir.into(), setup: open_setup(dir), address, _temporary: None }
+    }
+
+    /// As after a relaunch: the setup read back from its state directory.
+    pub fn reopen(&mut self) {
+        self.setup = open_setup(&self.dir);
+    }
+
+    pub fn repo(&self) -> PathBuf {
+        self.dir.join(paw_core::files::layout::REPO)
+    }
+
+    /// At `CheckHost`: the key read from its session, the address set.
+    pub fn at_check_host(&self) {
+        self.setup.read_key_from_session(self.port.session().unwrap()).unwrap();
+        self.setup.set_address(self.address.clone()).unwrap();
+    }
+
+    /// At `NeedPin`: the host's key confirmed and the key accepted.
+    pub fn at_need_pin(&self) {
+        self.at_check_host();
+        let SetupState::ConfirmHost { fingerprint, .. } = self.setup.check_host().unwrap() else {
+            panic!("expected ConfirmHost");
+        };
+        assert!(matches!(self.setup.confirm_host(fingerprint).unwrap(), SetupState::NeedPin { .. }));
+    }
+
+    /// "Download your store" as a key task, driven by `driver`.
+    pub fn download_by(&self, driver: &Arc<Driver>) -> KeyTaskState {
+        let task = self.setup.clone().download_with_key(self.port.clone(), driver.clone());
+        driver.drive(&task);
+        finish(&task)
+    }
+
+    /// "Check your key" as a key task, driven by `driver`.
+    pub fn test_decrypt_by(&self, driver: &Arc<Driver>) -> KeyTaskState {
+        let task = self.setup.clone().test_decrypt_with_key(self.port.clone(), driver.clone());
+        driver.drive(&task);
+        finish(&task)
+    }
+
+    /// The download, typing the PIN and touching when asked: the state it
+    /// left setup in, or the setup error it failed with.
+    pub fn download(&self) -> Result<SetupState, SetupError> {
+        self.result(self.download_by(&Driver::helpful(PIN, &self.sim)))
+    }
+
+    /// The test decrypt, typing the PIN and touching when asked.
+    pub fn test_decrypt(&self) -> Result<SetupState, SetupError> {
+        self.result(self.test_decrypt_by(&Driver::helpful(PIN, &self.sim)))
+    }
+
+    /// Done, or failed for a reason that is the setup's, not the key's.
+    pub fn result(&self, state: KeyTaskState) -> Result<SetupState, SetupError> {
+        match state {
+            KeyTaskState::Done { .. } => Ok(self.setup.state()),
+            KeyTaskState::SetupFailed { error } => Err(error),
+            other => panic!("the task ended {other:?}"),
+        }
+    }
+
+    /// The whole of setup, to `Done`.
+    pub fn set_up(&self) {
+        self.at_need_pin();
+        let downloaded = self.download().unwrap();
+        assert!(matches!(downloaded, SetupState::TestDecrypt { .. }), "{downloaded:?}");
+        let done = self.test_decrypt().unwrap();
+        assert!(matches!(done, SetupState::Done { .. }), "{done:?}");
+    }
+}
+
+pub fn open_setup(dir: &Path) -> Arc<Setup> {
+    Setup::open(dir.to_string_lossy().into_owned()).unwrap()
+}
+
+/// Some other key, with the same PIN.
+pub fn other_key() -> Arc<SimulatedKey> {
+    SimulatedKey::new_other(PIN.into(), false, WAIT.as_millis() as u32)
 }

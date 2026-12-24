@@ -47,6 +47,12 @@ fn failed(what: &str, error: impl std::fmt::Display) -> PawError {
     PawError::Git(format!("simulated GitHub: could not {what}: {error}"))
 }
 
+/// Says on stderr why a request got no answer, or one that hides the
+/// reason: the client sees only a dropped connection or a status.
+fn note(what: &str, error: impl std::fmt::Display) {
+    eprintln!("{}", failed(what, error));
+}
+
 fn random_hex(bytes: usize) -> String {
     use rand::RngCore;
     let mut raw = vec![0u8; bytes];
@@ -201,11 +207,19 @@ impl Server {
                 if stop.load(Ordering::SeqCst) {
                     break;
                 }
-                let Ok(stream) = stream else { continue };
+                let stream = match stream {
+                    Ok(stream) => stream,
+                    Err(e) => {
+                        note("accept a connection", e);
+                        continue;
+                    }
+                };
                 let record = record.clone();
                 let handler = handler.clone();
                 std::thread::spawn(move || {
-                    let _ = serve_one(stream, &record, &handler);
+                    if let Err(e) = serve_one(stream, &record, &handler) {
+                        note("serve a request", e);
+                    }
                 });
             }
         });
@@ -740,8 +754,12 @@ fn git(shared: &Shared, request: &SimHttpRequest, rest: &str) -> Reply {
     }
     match (request.method.as_str(), rest) {
         ("GET", "info/refs") if request.query_value("service").as_deref() == Some("git-upload-pack") => {
-            let Ok((refs, head)) = branches(&shared.bare) else {
-                return Reply::status(500);
+            let (refs, head) = match branches(&shared.bare) {
+                Ok(listed) => listed,
+                Err(e) => {
+                    note("list the branches", e);
+                    return Reply::status(500);
+                }
             };
             let mut body = pkt_line("# service=git-upload-pack\n");
             body.extend_from_slice(FLUSH);
@@ -762,7 +780,10 @@ fn git(shared: &Shared, request: &SimHttpRequest, rest: &str) -> Reply {
                 }
                 reply
             }
-            Err(_) => Reply::status(400),
+            Err(e) => {
+                note("make a pack", e);
+                Reply::status(400)
+            }
         },
         // No push over HTTPS here either.
         _ => Reply::status(403),
@@ -770,7 +791,10 @@ fn git(shared: &Shared, request: &SimHttpRequest, rest: &str) -> Reply {
 }
 
 fn reachable(bare: &std::path::Path, tip: Oid, id: Oid) -> bool {
-    git2::Repository::open_bare(bare).and_then(|repo| repo.graph_descendant_of(tip, id)).unwrap_or(false)
+    git2::Repository::open_bare(bare).and_then(|repo| repo.graph_descendant_of(tip, id)).unwrap_or_else(|e| {
+        note("look up a commit", e);
+        false
+    })
 }
 
 /// One stateless upload-pack round: wants, haves, then `done` or a flush.
@@ -832,10 +856,6 @@ pub struct SimBystander {
 }
 
 impl SimBystander {
-    pub fn requests(&self) -> Vec<SimHttpRequest> {
-        locked(&self.record).clone()
-    }
-
     pub fn start() -> Result<Arc<Self>, PawError> {
         let record = Arc::new(Mutex::new(Vec::new()));
         let server = Server::start(

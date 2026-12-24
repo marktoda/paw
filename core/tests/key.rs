@@ -16,7 +16,9 @@ use paw_core::task::LoginPurpose;
 use paw_core::task::{KeyOutcome, KeyTaskState};
 use paw_core::key::CardConnection;
 use paw_core::clock::Clock;
+use paw_core::recipients::Recipient;
 use paw_core::sim::SimTouch;
+use paw_core::sim::fixture::other_key_fingerprint_hex;
 use paw_core::key::{SignFailure, SshSigner};
 use ring::signature::{ED25519, UnparsedPublicKey};
 
@@ -520,8 +522,8 @@ fn an_entry_for_another_key_is_refused_with_no_verify_and_no_decipher() {
 
     match failed(&task.state()) {
         KeyError::NotForThisKey { recipients } => {
-            assert_eq!(recipients.len(), 1);
-            assert!(matches!(recipients[0], paw_core::recipients::Recipient::KeyId { .. }), "{recipients:?}");
+            let other = other_key_fingerprint_hex().unwrap();
+            assert_eq!(recipients, [Recipient::KeyId { id: other[other.len() - 16..].to_owned() }]);
         }
         other => panic!("expected NotForThisKey, got {other:?}"),
     }
@@ -535,7 +537,7 @@ fn an_entry_for_another_key_is_refused_with_no_verify_and_no_decipher() {
     let task = open(&rig, FOREIGN_ENTRY, &driver);
     rig.port.plugged_in(rig.sim.clone()).unwrap();
     assert!(matches!(failed(&finish(&task)), KeyError::NotForThisKey { .. }));
-    assert!(!driver.saw(is_pin));
+    assert!(!driver.saw(is_pin) && !driver.saw(is_touch));
     assert_eq!(rig.sim.verify_attempts(), 0);
 }
 
@@ -575,6 +577,7 @@ fn a_touch_timeout_fails_the_task_and_keeps_the_pin() {
     task.supply_pin(PIN.as_bytes().to_vec());
     assert_eq!(failed(&finish(&task)), KeyError::TouchTimeout);
     assert!(driver.saw(is_touch));
+    assert_eq!(rig.sim.decipher_count(), 0);
 
     // Try again: straight to Touch, no PIN, no try used.
     let driver = Driver::toucher(&rig.sim);
