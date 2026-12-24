@@ -17,6 +17,7 @@ use super::session::{TokenKeeper, TokenVault, WallClock, system_wall_clock};
 use super::{Endpoints, GitHubError, Secret};
 use crate::fault::Fault;
 use crate::lock::StoreDirs;
+use crate::locked;
 use crate::remote::RemoteFailure;
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -132,7 +133,7 @@ impl GitHubAccount {
             RepositoryList::Repositories { repositories, .. } => repositories.clone(),
             RepositoryList::NotInstalled { .. } => Vec::new(),
         };
-        *self.listed.lock().unwrap_or_else(|p| p.into_inner()) = shown;
+        *locked(&self.listed) = shown;
         Ok(list)
     }
 
@@ -142,7 +143,7 @@ impl GitHubAccount {
     /// typed. The key still does the first clone, over SSH. The token is
     /// read-only and is never used to push.
     pub fn select_repository(&self, full_name: &str) -> Result<String, GitHubError> {
-        let listed = self.listed.lock().unwrap_or_else(|p| p.into_inner());
+        let listed = locked(&self.listed);
         let chosen = listed
             .iter()
             .find(|r| r.full_name.eq_ignore_ascii_case(full_name))

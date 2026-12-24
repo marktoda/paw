@@ -228,7 +228,8 @@ impl KeySession {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        // Nothing panics between writes that must go together.
+        // Not [`crate::locked`]: some writes must go together. Nothing panics
+        // between them.
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 

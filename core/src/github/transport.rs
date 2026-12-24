@@ -21,6 +21,7 @@ use git2::transport::{Service, SmartSubtransportStream};
 use super::http::Http;
 use super::{GitHubError, Secret};
 use crate::PawError;
+use crate::locked;
 use crate::git_transport::{self, Carrier, DownloadCap};
 use crate::remote::RemoteFailure;
 
@@ -39,7 +40,7 @@ struct Shared {
 impl Shared {
     fn fail(&self, failure: GitHubError) -> io::Error {
         let message = failure.to_string();
-        let mut slot = self.failure.lock().unwrap_or_else(|p| p.into_inner());
+        let mut slot = locked(&self.failure);
         if slot.is_none() {
             *slot = Some(failure);
         }
@@ -77,7 +78,7 @@ impl HttpsRemote {
         operation: impl FnOnce(&mut git2::Remote<'_>) -> Result<T, git2::Error>,
     ) -> Result<T, GitHubError> {
         git_transport::with_remote(repo, self.shared.clone(), operation, |e| {
-            let failure = self.shared.failure.lock().unwrap_or_else(|p| p.into_inner()).take();
+            let failure = locked(&self.shared.failure).take();
             failure.unwrap_or_else(|| PawError::Git(e.message().to_owned()).into())
         })
     }
