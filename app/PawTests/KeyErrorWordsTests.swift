@@ -50,6 +50,13 @@ final class KeyErrorWordsTests: XCTestCase {
         XCTAssertEqual(words.nextStep, "Unplug it, plug it back in and try again. The key said: 6F00.")
     }
 
+    func testAFailureOfPawsOwnDoesNotBlameTheKey() {
+        XCTAssertEqual(
+            KeyErrorWords(.Internal(detail: "the task stopped unexpectedly"), entry: "x", table: .app),
+            KeyErrorWords(
+                problem: "Something went wrong in paw", nextStep: "Try again. Details: the task stopped unexpectedly."))
+    }
+
     func testASyncSaysTheWaitingChangesAreKeptWhenTheKeyStops() {
         XCTAssertEqual(
             syncKeyWords(during: .send, unpushed: 2).words(.TouchTimeout).nextStep,
