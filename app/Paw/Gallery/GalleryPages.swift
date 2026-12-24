@@ -67,7 +67,6 @@ struct ColoursPage: View {
                         .minimumScaleFactor(0.7)
                 }
                 .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("swatch-\(name)")
             }
         }
     }
@@ -97,7 +96,6 @@ struct TypePage: View {
                         Text(sample)
                             .font(font)
                             .foregroundStyle(PawColor.label)
-                            .accessibilityIdentifier("type-\(name)")
                         Text(name)
                             .font(PawFont.caption)
                             .foregroundStyle(PawColor.labelSecondary)
@@ -128,7 +126,6 @@ struct TintsPage: View {
                         Text(tint.name)
                             .font(PawFont.body)
                             .foregroundStyle(PawColor.label)
-                            .accessibilityIdentifier("tint-\(tint.name)")
                     }
                 }
             }
@@ -144,7 +141,6 @@ struct TintsPage: View {
                         Text(tint.name)
                             .font(PawFont.footnote)
                             .foregroundStyle(PawColor.labelSecondary)
-                            .accessibilityIdentifier("tint-of-\(item.id)")
                     }
                 }
                 HStack(spacing: PawMetrics.Spacing.m) {
@@ -156,7 +152,6 @@ struct TintsPage: View {
                     Text(FolderTint(folder: nil).name)
                         .font(PawFont.footnote)
                         .foregroundStyle(PawColor.labelSecondary)
-                        .accessibilityIdentifier("tint-of-none")
                 }
             }
         }
@@ -167,17 +162,8 @@ struct SymbolsPage: View {
     private static let names: [(concept: String, name: String)] =
         PawSymbol.all + EntryGlyph.table.map { (concept: "Entry: \($0.keyword)", name: $0.symbol) }
 
-    /// Names the system has no symbol for. A missing symbol draws nothing,
-    /// so the gallery says so in words.
-    private static let missing: [String] =
-        names.map(\.name).filter { UIImage(systemName: $0) == nil }
-
     var body: some View {
         GalleryScroll("Symbols") {
-            Text(Self.missing.isEmpty ? "0 missing" : "Missing: " + Self.missing.joined(separator: ", "))
-                .font(PawFont.footnote)
-                .foregroundStyle(Self.missing.isEmpty ? PawColor.labelSecondary : PawColor.danger)
-                .accessibilityIdentifier("symbols-missing")
             LazyVGrid(
                 columns: Array(repeating: GridItem(.flexible(), alignment: .top), count: 3),
                 spacing: PawMetrics.Spacing.l
@@ -191,10 +177,9 @@ struct SymbolsPage: View {
                         Text(item.concept)
                             .font(PawFont.caption)
                             .foregroundStyle(PawColor.label)
-                        Text(Self.missing.contains(item.name) ? "missing" : item.name)
+                        Text(item.name)
                             .font(PawFont.caption)
-                            .foregroundStyle(
-                                Self.missing.contains(item.name) ? PawColor.danger : PawColor.labelSecondary)
+                            .foregroundStyle(PawColor.labelSecondary)
                     }
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
@@ -209,26 +194,18 @@ struct SymbolsPage: View {
 }
 
 struct RowsPage: View {
-    @State private var lastTapped = "Nothing tapped yet"
-
     var body: some View {
         List {
             Section {
-                Text(lastTapped)
-                    .font(PawFont.footnote)
-                    .foregroundStyle(PawColor.labelSecondary)
-                    .accessibilityIdentifier("rows-last-tapped")
-            }
-            Section {
-                GallerySample.row(GallerySample.entries[0]) { lastTapped = "Tapped GitHub" }
+                GallerySample.row(GallerySample.entries[0])
                     .pawListRow()
-                GallerySample.row(GallerySample.entries[1]) { lastTapped = "Tapped Checking account" }
+                GallerySample.row(GallerySample.entries[1])
                     .pawListRow()
             } header: {
                 PawSectionHeader("Open with Face ID")
             }
             Section {
-                GallerySample.row(GallerySample.entries[3]) { lastTapped = "Tapped Fastmail" }
+                GallerySample.row(GallerySample.entries[3])
                     .pawListRow()
                 EntryRow(
                     name: "A very long entry name that has to give way at the tail",
@@ -242,10 +219,8 @@ struct RowsPage: View {
             }
             Section {
                 ForEach(GallerySample.folders, id: \.name) { folder in
-                    FolderRow(name: folder.name, count: folder.count) {
-                        lastTapped = "Tapped folder \(folder.name)"
-                    }
-                    .pawListRow()
+                    FolderRow(name: folder.name, count: folder.count)
+                        .pawListRow()
                 }
                 FolderRow(name: "spare", count: 1)
                     .pawListRow()
@@ -279,8 +254,8 @@ struct DiscPage: View {
         GalleryScroll("Key disc") {
             GalleryGroup("Needed: still") {
                 HStack(spacing: PawMetrics.Spacing.xl) {
-                    KeyDisc(size: .marker).accessibilityIdentifier("disc-marker")
-                    KeyDisc(size: .banner).accessibilityIdentifier("disc-banner")
+                    KeyDisc(size: .marker)
+                    KeyDisc(size: .banner)
                     KeyDisc(size: .hero)
                 }
             }
@@ -291,7 +266,7 @@ struct DiscPage: View {
             GalleryGroup("Locked: no gold") {
                 HStack(spacing: PawMetrics.Spacing.xl) {
                     KeyDisc(size: .marker, phase: .locked)
-                    KeyDisc(size: .banner, phase: .locked).accessibilityIdentifier("disc-locked")
+                    KeyDisc(size: .banner, phase: .locked)
                     KeyDisc(size: .hero, phase: .locked)
                 }
             }
@@ -462,22 +437,13 @@ struct StatusPage: View {
 }
 
 struct EmptyPage: View {
-    @State private var lastTapped = "Nothing tapped yet"
-
     var body: some View {
         GalleryScroll("Empty states") {
             EmptyState(
                 symbol: PawSymbol.entry,
                 title: "No passwords yet",
                 message: "Add your first password, or download the ones you already keep in pass.",
-                primary: EmptyState.Action(title: "Add a password", identifier: "empty-add") {
-                    lastTapped = "Tapped Add a password"
-                })
-            Text(lastTapped)
-                .font(PawFont.footnote)
-                .foregroundStyle(PawColor.labelSecondary)
-                .frame(maxWidth: .infinity)
-                .accessibilityIdentifier("empty-last-tapped")
+                primary: EmptyState.Action(title: "Add a password", identifier: "empty-add") {})
             Divider()
             EmptyState(
                 symbol: PawSymbol.search,
