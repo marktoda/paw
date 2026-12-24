@@ -231,6 +231,7 @@ fn an_untouched_key_fails_the_login() {
     let error = key_refusal(Connection::open(&server.remote(), &signer));
 
     assert_eq!(error, KeyError::TouchTimeout);
+    assert_eq!(card.authentication_count(), 0);
     assert_eq!(server.logins(), 0);
 }
 

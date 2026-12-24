@@ -11,12 +11,9 @@ use std::time::Duration;
 
 use key_common::*;
 use paw_core::setup::Setup;
-use paw_core::key::KeyError;
-use paw_core::task::LoginPurpose;
-use paw_core::task::KeyTaskState;
 use paw_core::setup::SetupState;
 use paw_core::sim::{SimOptions, SimulatedKey};
-use paw_core::key::{SignFailure, SshSigner};
+use paw_core::key::SshSigner;
 use paw_core::ssh::SshPublicKey;
 use ring::signature::{ED25519, UnparsedPublicKey};
 
@@ -90,19 +87,6 @@ fn signs_data_longer_than_one_short_apdu() {
 }
 
 #[test]
-fn fails_when_nobody_touches_the_key() {
-    // Long enough not to read as a refusal at once.
-    let key = SimulatedKey::new(PIN.into(), true, 1_100);
-    let driver = Driver::typist(PIN);
-    let login = login(&port_with(&key), LoginPurpose::Fetch, &driver);
-    let signer = login.signer().unwrap();
-
-    assert!(matches!(signer.sign(&login_sized()), Err(SignFailure::Key(KeyError::TouchTimeout))));
-    assert!(matches!(finish(login.task()), KeyTaskState::Failed { error: KeyError::TouchTimeout }));
-    assert_eq!(key.authentication_count(), 0);
-}
-
-#[test]
 fn the_authentication_slot_has_its_own_touch_policy() {
     // Decryption needs a touch, authentication does not.
     let key = key(true, false, false);
@@ -113,4 +97,3 @@ fn the_authentication_slot_has_its_own_touch_policy() {
     assert!(!signer.driver.saw(is_touch));
     assert_eq!(key.authentication_count(), 1);
 }
-

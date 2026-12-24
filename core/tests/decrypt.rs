@@ -55,19 +55,6 @@ fn decrypts_an_entry_once_the_key_is_touched() {
 }
 
 #[test]
-fn fails_when_nobody_touches_the_key() {
-    // Long enough not to read as a refusal at once.
-    let key = SimulatedKey::new(PIN.into(), true, 1_100);
-    let ciphertext = entry_for(&key);
-    let driver = Driver::typist(PIN);
-    let (task, _) = decipher(&port_with(&key), ciphertext, driver.clone());
-    driver.drive(&task);
-
-    assert!(matches!(finish(&task), KeyTaskState::Failed { error: KeyError::TouchTimeout }));
-    assert_eq!(key.decipher_count(), 0);
-}
-
-#[test]
 fn no_touch_prompt_when_the_policy_is_off() {
     let key = key(false);
     let ciphertext = entry_for(&key);

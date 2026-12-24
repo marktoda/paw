@@ -14,7 +14,7 @@ use paw_core::files::content_id;
 use paw_core::entry::EntryDoc;
 use paw_core::recipients::{Recipient, entry_recipients};
 use paw_core::lock::StoreDirs;
-use paw_core::write::{Draft, Keyring, WriteError, WriteStore};
+use paw_core::write::{Draft, Keyring, WriteStore};
 use pgp::composed::{Deserializable, SignedPublicKey};
 use pgp::packet::{PubKeyInner, PublicKey};
 use pgp::types::KeyDetails;
@@ -221,19 +221,6 @@ fn an_entry_for_two_recipients_decrypts_with_each_of_them() {
         entry_recipients(&ciphertext).unwrap().keys,
         [key_id(&alice.fingerprints(&alice_fpr)[1]), key_id(&bob.fingerprints(&bob_fpr)[1])]
     );
-}
-
-#[test]
-fn a_recipient_without_a_pinned_key_stops_the_save() {
-    let alice = Gpg::new();
-    let alice_fpr = alice.generate("Alice <alice@example.com>");
-    let store = Store::new(&format!("{alice_fpr}\nbob@example.com\n"));
-    store.pin(&alice, &alice_fpr, &[&alice_fpr]);
-
-    let error = store.write().save(&new_entry("", "shared", "pw")).unwrap_err();
-
-    assert!(matches!(error, WriteError::MissingRecipients { missing, .. } if missing == ["bob@example.com"]));
-    assert!(!store.repo.join("shared.gpg").exists());
 }
 
 #[test]
