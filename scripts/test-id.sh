@@ -4,7 +4,8 @@
 # app/PawTests or a UI test in app/PawUITests. "PawTests" names every unit
 # test. If neither declares a name, it is named on stderr and the exit status
 # is 1: xcodebuild would run nothing for it and pass.
-# Usage: test-id.sh NAME...
+# With --ui, prints every UI test instead, as `Class/test`.
+# Usage: test-id.sh NAME... | --ui
 set -euo pipefail
 app="$(cd "$(dirname "$0")/../app" && pwd)"
 
@@ -19,8 +20,12 @@ declared() {
     class && /^    func test[A-Za-z0-9_]*\(\)/ { sub(/\(.*/, "", $2); print class "/" $2 }
   ' "$app/$1"/*.swift
 }
-unit="$(declared PawTests XCTestCase)"
 ui="$(declared PawUITests PawUITestCase)"
+if [ "${1:-}" = --ui ]; then
+  grep / <<<"$ui"
+  exit
+fi
+unit="$(declared PawTests XCTestCase)"
 
 ids=()
 unknown=0
