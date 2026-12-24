@@ -9,28 +9,11 @@ final class PolishThreeTests: PawUITestCase {
     /// the store can't be read. That is not a broken store: paw shows
     /// nothing, offers no delete, and opens Home once the phone is unlocked.
     func testALockedLaunchWaitsForTheUnlock() {
-        let setup = ["-pawSetup", "1", "-pawAppearance", "light"] + keyArguments()
-        app.launchArguments = setup
-        app.launch()
-        tap("setup-start")
-        expect("setup-your-key")
-        tapUntilGone("key-continue")
-        tap("simulated-address", on: "repo-address")
-        tap("address-connect")
-        tap("host-trust", on: "setup-confirm-host")
-        tap("download-start", on: "setup-download")
-        enterPin(Self.pin)
-        touchTheKey()
-        expect("setup-check", timeout: 60)
-        tap("check-start")
-        touchTheKey()
-        expect("setup-done", timeout: 60)
-        tap("done-open")
-        expect("home-title")
+        launchSetup()
+        setUpStore()
 
         app.terminate()
-        app.launchArguments = setup + ["-pawSetupKeep", "1", "-pawSimLockedLaunch", "1"]
-        app.launch()
+        launchSetup(keep: true, extra: ["-pawSimLockedLaunch", "1"])
         expect("store-waiting-for-unlock")
         expectAbsent("store-problem", "A locked phone is not a broken store")
         expectAbsent("store-start-over", "A locked phone must never offer to delete the store")

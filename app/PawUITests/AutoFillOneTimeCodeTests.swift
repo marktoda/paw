@@ -28,21 +28,8 @@ final class AutoFillOneTimeCodeTests: PawUITestCase {
         return "filled code-length=6 code-sha=\(digest.prefix(12))"
     }
 
-    private func launchProvider(_ arguments: [String], suggestingCodes: Bool = true) {
-        let codes = suggestingCodes ? ["-pawSimOneTimeCodes", "1"] : []
-        app.launchArguments = ["-pawAppearance", "light"] + keyArguments() + codes + arguments
-        app.launch()
-    }
-
-    private func row(_ path: String) -> String {
-        "autofill-entry-\(path)"
-    }
-
-    private func search(_ text: String) {
-        let search = app.searchFields.firstMatch
-        XCTAssertTrue(waitToExist(search, timeout: Self.patience), "The list should have a search field")
-        focus(search)
-        search.typeText(text)
+    private func launchCodes(_ arguments: [String], suggesting: Bool = true) {
+        launchProvider((suggesting ? ["-pawSimOneTimeCodes", "1"] : []) + arguments)
     }
 
     /// The fixture's GitHub code was filled: one of the last few codes, as
@@ -61,7 +48,7 @@ final class AutoFillOneTimeCodeTests: PawUITestCase {
     }
 
     func testTheCodeListShowsAnEntryOnceItIsKnownToHaveACode() {
-        launchProvider(["-pawHostProvider", "code:https://github.com"])
+        launchCodes(["-pawHostProvider", "code:https://github.com"])
         expectLabel("autofill-no-match", contains: "No codes for this site.")
         expectAbsent(row("web/github.com"), "Not known to have a code yet")
         search("github")
@@ -84,7 +71,7 @@ final class AutoFillOneTimeCodeTests: PawUITestCase {
     }
 
     func testAPasswordFillLearnsTheCode() {
-        launchProvider(["-pawHostProvider", "https://github.com,code:https://github.com"])
+        launchCodes(["-pawHostProvider", "https://github.com,code:https://github.com"])
         tap(row("web/github.com"))
         fillWithKey()
         expectLabel("autofill-result", contains: "filled user=you@example.com")
@@ -97,7 +84,7 @@ final class AutoFillOneTimeCodeTests: PawUITestCase {
     }
 
     func testAnEntryWithoutACodeSaysSo() {
-        launchProvider(["-pawHostProvider", "code:https://gitlab.com"])
+        launchCodes(["-pawHostProvider", "code:https://gitlab.com"])
         search("gitlab")
         tap(row("web/gitlab.com"))
         fillWithKey()
@@ -112,7 +99,7 @@ final class AutoFillOneTimeCodeTests: PawUITestCase {
     }
 
     func testAnotherSitesCodeAsksFirst() {
-        launchProvider(["-pawHostProvider", "code:https://paypa1.example"])
+        launchCodes(["-pawHostProvider", "code:https://paypa1.example"])
         search("github")
         tap(row("web/github.com"))
         expectLabel("autofill-confirm-question", contains: "Fill github.com's code here?")
@@ -125,7 +112,7 @@ final class AutoFillOneTimeCodeTests: PawUITestCase {
     }
 
     func testALookalikeSiteIsNotOfferedACode() {
-        launchProvider(["-pawHostProvider", "https://github.com,code:https://github.com.attacker.example"])
+        launchCodes(["-pawHostProvider", "https://github.com,code:https://github.com.attacker.example"])
         tap(row("web/github.com"))
         fillWithKey()
         expectValue("harness-codes", "web/github.com")
@@ -137,7 +124,7 @@ final class AutoFillOneTimeCodeTests: PawUITestCase {
     }
 
     func testWithSuggestionsOffNothingIsKeptAndSearchStillFillsACode() {
-        launchProvider(["-pawHostProvider", "code:https://github.com"], suggestingCodes: false)
+        launchCodes(["-pawHostProvider", "code:https://github.com"], suggesting: false)
         expectLabel("autofill-no-match", contains: "No codes for this site. Search for one.")
         search("github")
         tap(row("web/github.com"))
@@ -152,7 +139,7 @@ final class AutoFillOneTimeCodeTests: PawUITestCase {
     }
 
     func testACodeSuggestionFillsTheCode() {
-        launchProvider(["-pawHostProviderEntry", "code:web/github.com"])
+        launchCodes(["-pawHostProviderEntry", "code:web/github.com"])
         expectValue("autofill-quicktype", "userInteractionRequired")
         expectLabel("key-sheet-purpose", contains: "Fill code for github.com")
         fillWithKey()

@@ -10,15 +10,6 @@ final class AutoFillRestTests: PawUITestCase {
     /// `web/bücher.example`, holding `url: https://bücher.example`.
     private static let bucher = "web/b\u{00FC}cher.example"
 
-    private func launchProvider(_ arguments: [String]) {
-        app.launchArguments = ["-pawAppearance", "light"] + keyArguments() + arguments
-        app.launch()
-    }
-
-    private func row(_ path: String) -> String {
-        "autofill-entry-\(path)"
-    }
-
     /// The site's own entry by host, opened with the key, then the warning.
     private func openTailspin() {
         launchProvider(["-pawHostProvider", "https://www.tailspin.example/login"])

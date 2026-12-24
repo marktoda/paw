@@ -4,31 +4,6 @@ import XCTest
 /// kept on the iPhone: protected at rest, and removed without leaving Face
 /// ID copies, the PIN, keychain items or a password on the pasteboard.
 final class StoreTests: PawUITestCase {
-    private func launchSetup(keep: Bool = false) {
-        app.launchArguments = ["-pawSetup", "1", "-pawAppearance", "light"] + keyArguments()
-            + (keep ? ["-pawSetupKeep", "1"] : [])
-        app.launch()
-    }
-
-    /// Welcome to Home: the simulated host, its key trusted, PIN once, two touches.
-    private func setUpStore() {
-        tap("setup-start")
-        expect("setup-your-key")
-        tapUntilGone("key-continue")
-        tap("simulated-address", on: "repo-address")
-        tap("address-connect")
-        tap("host-trust", on: "setup-confirm-host")
-        tap("download-start", on: "setup-download")
-        enterPin(Self.pin)
-        touchTheKey()
-        expect("setup-check", timeout: 60)
-        tap("check-start")
-        touchTheKey()
-        expect("setup-done", timeout: 60)
-        tap("done-open")
-        expect("home-title")
-    }
-
     /// Settings, scrolled to Remove, confirmed.
     private func removeStore() {
         openSettings()
@@ -42,7 +17,6 @@ final class StoreTests: PawUITestCase {
 
     func testRemovingTheStoreLeavesNoCopiesPinOrKeychainItems() {
         launchSetup()
-        expect("setup-welcome")
         setUpStore()
         app.terminate()
         launchSetup(keep: true)
@@ -72,8 +46,7 @@ final class StoreTests: PawUITestCase {
     }
 
     func testTheOldStoreFolderIsDeletedAtLaunch() {
-        app.launchArguments = ["-pawSetup", "1", "-pawAppearance", "light", "-pawPlantLegacy", "1"] + keyArguments()
-        app.launch()
+        launchSetup(extra: ["-pawPlantLegacy", "1"])
         let planted = expect("sim-store-state")
         wait(for: "value CONTAINS 'legacy present'", on: planted, timeout: Self.patience,
              "The old folder should have been planted: \(String(describing: planted.value))")
@@ -87,7 +60,6 @@ final class StoreTests: PawUITestCase {
 
     func testTheStoresFilesAreProtectedAtRest() {
         launchSetup()
-        expect("setup-welcome")
         setUpStore()
         openSettings()
         showSimulatorControls()

@@ -111,6 +111,25 @@ final class Fixture {
     }
 }
 
+extension SyncModel {
+    /// The key sheet's stage, `nil` when the sheet is not following a task.
+    var keyStage: KeySheetStage? {
+        if case .key? = sheet?.mode { return keyTask.stage }
+        return nil
+    }
+}
+
+/// The sync's key sheet asks for the PIN and gets it.
+@MainActor
+func passPin(_ sync: SyncModel, file: StaticString = #filePath, line: UInt = #line) async {
+    await waitFor("the PIN, the sheet is at \(String(describing: sync.keyStage))", file: file, line: line) {
+        if case .pin? = sync.keyStage { return true }
+        return false
+    }
+    sync.keyTask.pin = Fixture.pin
+    sync.keyTask.continueWithPin()
+}
+
 /// Lets the main queue run (the core's listeners, the card queue's answers)
 /// until `condition` holds, or fails the test after `timeout` seconds.
 @MainActor

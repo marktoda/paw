@@ -47,10 +47,8 @@ final class AppTests: PawUITestCase {
 
     func testSearchFindsAMiddleTermAndSaysWhenNothingMatches() {
         launch()
+        search("ycombinator")
         let field = app.searchFields.firstMatch
-        XCTAssertTrue(waitToExist(field, timeout: Self.patience), "Home should have a search field")
-        focus(field)
-        field.typeText("ycombinator")
         expectLabel("search-count", contains: "1 match")
         expectLabel("entry-news.ycombinator.com", contains: "news.ycombinator.com, web")
         snapshot("search")
@@ -348,19 +346,6 @@ final class AppTests: PawUITestCase {
     }
 
     // MARK: Key log
-
-    /// A line of Settings › Key diagnostics' key log that contains `text`,
-    /// scrolled to: the list builds its rows lazily.
-    private func keyLogLine(containing text: String) -> XCUIElement {
-        let found = app.staticTexts.matching(
-            NSPredicate(format: "identifier == 'key-log-line' AND label CONTAINS %@", text)).firstMatch
-        var swipes = 0
-        while !waitToExist(found, timeout: 2) && swipes < 6 {
-            app.swipeUp()
-            swipes += 1
-        }
-        return found
-    }
 
     func testTheKeyLogShowsTheCommandsOfAnOpenAndCopyPutsItOnThePasteboard() {
         launch(extra: ["-pawSimPasteboardSecs", "3600"])

@@ -49,49 +49,6 @@ final class SyncTests: PawUITestCase {
         tapWhenHittable(button, "\"\(container)\"'s action", file: file, line: line)
     }
 
-    /// Types into a form field, replacing what is there.
-    private func type(_ text: String, into identifier: String, file: StaticString = #filePath, line: UInt = #line) {
-        let field = scrollTo(identifier, file: file, line: line)
-        focus(field, file: file, line: line)
-        let current = (field.value as? String) ?? ""
-        let placeholder = field.placeholderValue ?? ""
-        if !current.isEmpty && current != placeholder {
-            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
-        }
-        if !text.isEmpty {
-            // The form can redraw and take the keyboard away between the tap
-            // and the typing; typing then fails outright, so take it back.
-            if !hasFocus(field) { focus(field, file: file, line: line) }
-            field.typeText(text)
-        }
-    }
-
-    private func chooseFolder(_ folder: String) {
-        // The first tap on the menu can be spent on putting the keyboard away.
-        let item = app.buttons[folder].firstMatch
-        for _ in 0..<3 where !item.exists {
-            tap("form-folder")
-            if waitUntil(timeout: 5, { item.exists }) { break }
-        }
-        tapWhenHittable(item, "The folder menu's \(folder)")
-        expectValue("form-folder", folder)
-    }
-
-    /// From Home: a new entry with a typed password, saved. No key.
-    private func addEntry(_ name: String, folder: String) {
-        tap("add-button")
-        expect("form-name")
-        type(name, into: "form-name")
-        if !folder.isEmpty {
-            chooseFolder(folder)
-        }
-        type("Typed-pass-42", into: "form-password")
-        expectEnabled("form-save", true)
-        tap("form-save")
-        expectGone("form-save")
-        expectLabel("sim-last-app-toast", contains: "Saved. Not sent yet.")
-    }
-
     /// The tip and logins of the simulated host, as the debug element says.
     private var remote: String {
         let found = element("sim-remote-summary")
@@ -107,65 +64,10 @@ final class SyncTests: PawUITestCase {
         }
     }
 
-    /// The key sheet for a sync is up: types the PIN if asked for, touches
-    /// the key if it waits for a touch, and waits for the sheet to finish.
-    /// `pin == false` fails if the PIN is asked for.
-    private func passKeySheet(purpose: String, pin: Bool, file: StaticString = #filePath, line: UInt = #line) {
-        expectLabel("key-sheet-purpose", contains: purpose, file: file, line: line)
-        if pin {
-            enterPin(Self.pin, file: file, line: line)
-            expectGone("pin-field", file: file, line: line)
-        }
-        touchIfAsked(file: file, line: line)
-    }
-
-    /// Waits for the sheet to touch or to finish. A touch is asked for
-    /// only when the key's touch is not still cached.
-    private func touchIfAsked(file: StaticString = #filePath, line: UInt = #line) {
-        let touch = element("touch-prompt")
-        let purpose = element("key-sheet-purpose")
-        let field = element("pin-field")
-        var asked = "nothing"
-        let settled = waitUntil(timeout: 45) {
-            if touch.exists {
-                asked = "touch"
-            } else if !purpose.exists {
-                asked = "finished"
-            } else if field.exists {
-                asked = "pin"
-            }
-            return asked != "nothing"
-        }
-        guard settled else {
-            XCTFail("The key sheet neither asked for a touch nor finished", file: file, line: line)
-            return
-        }
-        switch asked {
-        case "touch":
-            tapSimulated("simulated-touch", file: file, line: line)
-            expectGone("touch-prompt", file: file, line: line)
-        case "pin":
-            XCTFail("The PIN should not be asked for again", file: file, line: line)
-        default:
-            break
-        }
-    }
-
     /// Home's pill, then the sync sheet.
     private func openSyncSheet() {
         tap("sync-pill")
         expect("sync-sheet-done")
-    }
-
-    /// Opens the sync sheet's Simulator row: its controls are closed until
-    /// it is tapped. A tap while the list is still settling can miss.
-    private func showSyncSimulatorControls(file: StaticString = #filePath, line: UInt = #line) {
-        let row = scrollTo("sim-controls", file: file, line: line)
-        for _ in 0..<3 where (row.value as? String) != "shown" {
-            tap("sim-controls", file: file, line: line)
-            if waitUntil(timeout: 2, { (row.value as? String) == "shown" }) { break }
-        }
-        XCTAssertEqual(row.value as? String, "shown", "The simulator controls should open", file: file, line: line)
     }
 
     // MARK: Sending
@@ -185,7 +87,6 @@ final class SyncTests: PawUITestCase {
         snapshot("unpushed-send-light")
         tap("unpushed-send")
         passKeySheet(purpose: "Send 1 change", pin: true)
-        expectGone("key-sheet-purpose")
         expectLabel("sim-last-app-toast", contains: "Sent")
         expectGone("unpushed-count")
         expectGone("unpushed-send")
@@ -204,8 +105,7 @@ final class SyncTests: PawUITestCase {
         expect("sync-failure")
         snapshot("dropped")
         tapAction(in: "sync-failure")
-        touchIfAsked()
-        expectGone("key-sheet-purpose")
+        passKeySheet(purpose: "Update your store", pin: false)
         expect("sync-added-forum.example")
         expectLabel("sync-pill", contains: "Up to date")
     }
@@ -216,7 +116,6 @@ final class SyncTests: PawUITestCase {
         launch(extra: ["-pawSimRemoteChange", "add"])
         tap("sync-pill")
         passKeySheet(purpose: "Update your store", pin: true)
-        expectGone("key-sheet-purpose")
         expectLabel("sync-summary-title", contains: "1 password changed on your other devices")
         expect("sync-added-forum.example")
         snapshot("summary-added")
@@ -239,7 +138,6 @@ final class SyncTests: PawUITestCase {
         expect("face-id-news.ycombinator.com")
         tap("sync-pill")
         passKeySheet(purpose: "Update your store", pin: false)
-        expectGone("key-sheet-purpose")
         expect("sync-changed-news.ycombinator.com")
         expectGone("face-id-news.ycombinator.com")
         expectLabel("sync-summary-ended-copies", contains: "news.ycombinator.com")
@@ -261,7 +159,6 @@ final class SyncTests: PawUITestCase {
         openSyncSheet()
         tap("sync-send")
         passKeySheet(purpose: "Send 1 change", pin: false)
-        expectGone("key-sheet-purpose")
         expectLabel("sync-summary-title", contains: "Two versions of example.com were kept")
         expectLabel("sync-kept-both-example.com", contains: "Both versions were kept")
         expect("sync-kept-both-remote-example.com")
@@ -313,7 +210,6 @@ final class SyncTests: PawUITestCase {
         openSyncSheet()
         tap("sync-send")
         passKeySheet(purpose: "Send 1 change", pin: false)
-        expectGone("key-sheet-purpose")
         expectLabel("sync-pill", contains: "Up to date")
         expectRemoteMoved(from: before, "The send should have moved the tip")
     }
@@ -338,7 +234,7 @@ final class SyncTests: PawUITestCase {
         launch(extra: ["-pawSimRemoteChange", "rewrite"])
         addEntry("waiting.example", folder: "web")
         openSyncSheet()
-        showSyncSimulatorControls()
+        showSimulatorControls()
         tap("sim-remote-rewrite")
         expectLabel("sim-remote-status", contains: "Replaced the history.")
         tap("sync-sheet-done")

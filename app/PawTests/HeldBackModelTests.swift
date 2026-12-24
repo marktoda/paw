@@ -7,15 +7,6 @@ import XCTest
 /// it can be sent. `HeldBackTests` clicks through the same on the simulator.
 @MainActor
 final class HeldBackModelTests: XCTestCase {
-    private func passPin(_ sync: SyncModel, file: StaticString = #filePath, line: UInt = #line) async {
-        await waitFor("the PIN", file: file, line: line) {
-            if case .key? = sync.sheet?.mode, case .pin = sync.keyTask.stage { return true }
-            return false
-        }
-        sync.keyTask.pin = Fixture.pin
-        sync.keyTask.continueWithPin()
-    }
-
     /// A change saved in `work/`, then held back: another computer gave
     /// `work/` a second key paw has the public half of, and a check with
     /// the key brought that in.

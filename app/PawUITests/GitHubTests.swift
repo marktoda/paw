@@ -7,63 +7,10 @@ import XCTest
 /// to the real GitHub. The simulated GitHub asks paw to wait 5 seconds
 /// between polls, so a sign-in takes a few seconds after "authorise".
 final class GitHubTests: PawUITestCase {
-    private static let store = "github-repo-mira/password-store"
-
     // MARK: Helpers
 
-    private func launch(_ mode: String = "signedOut", appearance: String = "light", extra: [String] = []) {
-        app.launchArguments = ["-pawSetup", "1", "-pawAppearance", appearance, "-pawSimGitHub", mode]
-            + keyArguments() + extra
-        app.launch()
-    }
-
-    /// Welcome, "Your key", then the address screen.
-    private func toAddress() {
-        expect("setup-welcome")
-        tap("setup-start")
-        expect("setup-your-key")
-        tapUntilGone("key-continue")
-        expect("repo-address")
-    }
-
-    /// "Choose from GitHub": the code shows.
-    private func openPicker() {
-        tap("address-github")
-        expectText("github-code", contains: "WDJB-MJHT")
-        expect("github-waiting")
-    }
-
-    /// The person enters the code on GitHub: the list follows.
-    private func authorise() {
-        tap("sim-github-authorise")
-        expect("github-repositories", timeout: Self.patience)
-    }
-
-    /// From a chosen repository to Home: the host check, the download with
-    /// the PIN, the key check with a touch.
-    private func finishSetup(file: StaticString = #filePath, line: UInt = #line) {
-        expect("setup-confirm-host", file: file, line: line)
-        tap("host-trust")
-        expect("setup-download")
-        tap("download-start")
-        enterPin(Self.pin)
-        touchTheKey()
-        expect("setup-check", timeout: 60)
-        tap("check-start")
-        touchTheKey()
-        expect("setup-done")
-        expectText("done-count", contains: "29 passwords")
-        tap("done-open")
-        expect("home-title")
-    }
-
-    /// Setup through GitHub, to Home.
-    private func setUpThroughGitHub() {
-        toAddress()
-        openPicker()
-        authorise()
-        tap(Self.store)
-        finishSetup()
+    private func launch(_ mode: String = "signedOut", extra: [String] = []) {
+        launchSetup(extra: ["-pawSimGitHub", mode] + extra)
     }
 
     /// Starts a check from Home: the pill starts it when nothing has been
@@ -91,90 +38,88 @@ final class GitHubTests: PawUITestCase {
 
     func testSigningInWithTheCodeAndChoosingTheStoreFinishesSetupWithOnePin() {
         launch()
-        toAddress()
+        setupToAddress()
         snapshot("address")
-        openPicker()
+        openGitHubPicker()
         snapshot("code")
         // In the simulator "Open" only copies: the simulated GitHub has no page.
         tap("github-open")
         expectText("github-copied", contains: "Code copied")
         snapshot("code-copied")
-        authorise()
-        expectText(Self.store, contains: "private")
+        authoriseOnGitHub()
+        expectText(Self.githubStore, contains: "private")
         snapshot("list")
-        tap(Self.store)
+        tap(Self.githubStore)
         expectGone("github-repositories")
-        finishSetup()
+        setupTrustHost()
+        setupFromDownload()
         expectText("folder-web", contains: "web, folder, 6 passwords")
         XCTAssertEqual(pasteboardContents(), "WDJB-MJHT", "Open copies the code")
     }
 
     func testADeclinedCodeRecoversWithTryAgain() {
         launch("denied")
-        toAddress()
+        setupToAddress()
         tap("address-github")
         expectText("github-ended", contains: "You declined on GitHub")
         snapshot("denied")
         tap("github-try-again")
         expectText("github-code", contains: "WDJB-MJHT")
-        authorise()
-        expect(Self.store)
+        authoriseOnGitHub()
+        expect(Self.githubStore)
     }
 
     func testAnExpiredCodeRecoversWithTryAgain() {
         launch("expired")
-        toAddress()
+        setupToAddress()
         tap("address-github")
         expectText("github-ended", contains: "The code expired")
         snapshot("expired")
         tap("github-try-again")
         expectText("github-code", contains: "WDJB-MJHT")
-        authorise()
-        expect(Self.store)
+        authoriseOnGitHub()
+        expect(Self.githubStore)
     }
 
     func testCancellingTheCodeRecoversWithTryAgain() {
         launch()
-        toAddress()
-        openPicker()
+        setupToAddress()
+        openGitHubPicker()
         tap("github-cancel")
         expectText("github-ended", contains: "Sign-in cancelled")
         expectAbsent("github-waiting", "A cancelled sign-in should stop waiting")
         snapshot("cancelled")
         tap("github-try-again")
         expectText("github-code", contains: "WDJB-MJHT")
-        authorise()
-        expect(Self.store)
+        authoriseOnGitHub()
+        expect(Self.githubStore)
     }
 
     func testNotInstalledShowsTheLinkAndCheckAgainFindsTheStore() {
         launch("notInstalled")
-        toAddress()
-        openPicker()
+        setupToAddress()
+        openGitHubPicker()
         tap("sim-github-authorise")
         expectText("github-not-installed", contains: "can't see any of your repositories")
         expect("github-install-link")
         snapshot("not-installed")
         tap("sim-github-install")
         tap("github-check-again")
-        expect(Self.store)
+        expect(Self.githubStore)
     }
 
     func testALongListIsSearchableWithTheStoreFirst() {
         launch("many")
-        toAddress()
-        openPicker()
-        authorise()
+        setupToAddress()
+        openGitHubPicker()
+        authoriseOnGitHub()
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'github-repo-'"))
         XCTAssertTrue(waitToExist(rows.firstMatch, timeout: Self.patience), "The list should show")
-        XCTAssertEqual(rows.element(boundBy: 0).identifier, Self.store, "The store should be listed first")
+        XCTAssertEqual(rows.element(boundBy: 0).identifier, Self.githubStore, "The store should be listed first")
         snapshot("many")
-        let search = app.searchFields.firstMatch
-        XCTAssertTrue(waitToExist(search, timeout: Self.patience), "A long list should be searchable")
-        search.tap()
-        search.typeText("other-0007")
+        search("other-0007")
         expect("github-repo-mira/other-0007")
-        expectGone(Self.store)
+        expectGone(Self.githubStore)
         snapshot("searched")
         // Not chosen: its address is github.com's own, and tests never go there.
     }
