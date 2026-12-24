@@ -22,7 +22,7 @@ use super::keylog::{self, KeyLog, Sink};
 use super::apdu::{self, Verify};
 use super::task::TaskSide;
 use super::touch::{self, TouchWatch};
-use super::touch_clock::{TouchClock, TouchExpectation};
+use super::touch_clock::TouchClock;
 use super::wire::Wire;
 use super::{FAST_REFUSAL, KeyError, MAX_PIN_LEN, MIN_PIN_LEN, PIN_BACKGROUND_LIMIT};
 use crate::clock::Clock;
@@ -125,18 +125,7 @@ struct State {
     forgets: u64,
     /// Tasks to wake when the session ends.
     tasks: Vec<Weak<dyn TaskSide>>,
-    /// When each slot last answered the command that may wait for a touch.
-    decryption_touch: TouchClock,
-    authentication_touch: TouchClock,
-}
-
-impl State {
-    fn touch_clock(&mut self, slot: KeySlot) -> &mut TouchClock {
-        match slot {
-            KeySlot::Decryption => &mut self.decryption_touch,
-            KeySlot::Authentication => &mut self.authentication_touch,
-        }
-    }
+    login_touch: TouchClock,
 }
 
 /// One connected key, from plug-in to removal.
@@ -213,8 +202,7 @@ impl KeySession {
         let ssh_key = card::card_ssh_public_key(wire.clone()).map_err(|e| read_error(&wire, e))?;
         let pin_kdf = PinKdf::read(&wire)?;
         let tries_left = info.pin_tries_left;
-        let (decryption_touch, authentication_touch) =
-            (TouchClock::new(info.decryption_touch), TouchClock::new(info.authentication_touch));
+        let login_touch = TouchClock::new(info.authentication_touch);
         Ok(Arc::new_cyclic(|me| Self {
             me: me.clone(),
             wire,
@@ -230,8 +218,7 @@ impl KeySession {
                 deverify_pending: false,
                 forgets: 0,
                 tasks: Vec::new(),
-                decryption_touch,
-                authentication_touch,
+                login_touch,
             }),
             card_free: Condvar::new(),
         }))
@@ -399,7 +386,7 @@ impl KeySession {
             std::thread::Builder::new().name("paw-card-forget".into()).spawn(move || session.deverify_and_release())
         });
         if !matches!(spawned, Some(Ok(_))) {
-            // No thread: the next card job de-verifies first.
+            // No thread: the next card job de-verifies when it ends.
             let mut state = self.lock();
             state.deverify_pending = true;
             state.card_busy = false;
@@ -454,8 +441,8 @@ impl KeySession {
 
     /// Runs `op`, which sends `slot`'s command that may wait for a touch
     /// (PSO:DECIPHER or INTERNAL AUTHENTICATE), in a card job: `Touch` is
-    /// shown as the slot's policy says, and the slot's touch clock notes an
-    /// answer. A failure the card explains ends in a [`CardStop`]: the key went
+    /// shown as the slot's policy says, and the login's touch clock notes a
+    /// signature. A failure the card explains ends in a [`CardStop`]: the key went
     /// away, refused for its security conditions ([`Self::refused`]), or
     /// answered another status word. `Ok(Err(_))` is a failure of `op`
     /// after the card said yes, or nothing.
@@ -477,7 +464,9 @@ impl KeySession {
         let sent = Instant::now();
         let error = match op() {
             Ok(answer) => {
-                self.lock().touch_clock(slot).used_at(Instant::now());
+                if slot == KeySlot::Authentication {
+                    self.lock().login_touch.used_at(Instant::now());
+                }
                 return Ok(Ok(answer));
             }
             Err(error) => error,
@@ -803,10 +792,11 @@ impl KeySession {
         self.identity.pin_kdf.status()
     }
 
-    /// Whether `slot`'s next use will wait for a touch, by its policy and
-    /// when it last answered on this key: a cached touch lasts a while.
-    pub fn touch_expectation(&self, slot: KeySlot) -> TouchExpectation {
-        self.lock().touch_clock(slot).expectation()
+    /// Whether paw cannot tell if the next login will wait for a touch: a
+    /// touch policy it does not know, or a cached touch that is about to
+    /// run out or just did.
+    pub fn login_touch_unsure(&self) -> bool {
+        self.lock().login_touch.unsure_at(Instant::now())
     }
 
     /// Whether paw holds the PIN, so the next task skips the PIN stage.

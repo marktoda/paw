@@ -184,7 +184,9 @@ impl<S: From<KeyError>> From<KeyError> for OpenFailure<S> {
     fn from(error: KeyError) -> Self {
         match error {
             KeyError::NotForThisKey { .. } => Self::Skip(LeftReason::NotForThisKey),
-            KeyError::EntryUnreadable { .. } | KeyError::DecryptFailed { .. } => Self::Skip(LeftReason::Unreadable),
+            KeyError::EntryUnreadable { .. } | KeyError::NotText | KeyError::DecryptFailed { .. } => {
+                Self::Skip(LeftReason::Unreadable)
+            }
             other => Self::Stop(other.into()),
         }
     }

@@ -37,10 +37,24 @@ final class KeyErrorWordsTests: XCTestCase {
             KeyErrorWords(problem: "A PIN has 6 to 127 characters", nextStep: "Enter it again; no try was used."))
     }
 
+    func testAnEntryThatIsNotTextIsNotCalledDamaged() {
+        XCTAssertEqual(
+            KeyErrorWords(.NotText, entry: "photo", table: .app),
+            KeyErrorWords(problem: "photo can't be read", nextStep: "This entry is not text, so paw cannot show it."))
+        XCTAssertEqual(describe(PawError.NotText), "This entry is not text, so paw cannot show it.")
+    }
+
     func testAReaderErrorQuotesTheKey() {
         let words = KeyErrorWords(.Reader(detail: "6F00"), entry: "x", table: .app)
         XCTAssertEqual(words.problem, "Your key gave an error")
         XCTAssertEqual(words.nextStep, "Unplug it, plug it back in and try again. The key said: 6F00.")
+    }
+
+    func testAFailureOfPawsOwnDoesNotBlameTheKey() {
+        XCTAssertEqual(
+            KeyErrorWords(.Internal(detail: "the task stopped unexpectedly"), entry: "x", table: .app),
+            KeyErrorWords(
+                problem: "Something went wrong in paw", nextStep: "Try again. Details: the task stopped unexpectedly."))
     }
 
     func testASyncSaysTheWaitingChangesAreKeptWhenTheKeyStops() {
@@ -69,6 +83,27 @@ final class SharedWordsTests: XCTestCase {
             words.nextStep,
             "This key: serial 12 345 678, ending EEEE 4444. The store's key: serial 87 654 321. "
                 + "Plug that one in and try again. No PIN try was used.")
+    }
+
+    func testAnotherKeyDuringSetupIsNotSaidToBeTheStores() {
+        let presented = KeyIdentity(ident: "0006:12345678", decryptionFingerprint: nil, authenticationFingerprint: nil)
+        let first = KeyIdentity(ident: "0006:87654321", decryptionFingerprint: nil, authenticationFingerprint: nil)
+        let words = KeyErrorWords.Context(entry: "x", table: .setup)
+            .words(.DifferentKey(mismatch: KeyMismatch(enrolled: first, presented: presented)))
+        XCTAssertEqual(words.problem, "This isn't the key you started setup with")
+        XCTAssertEqual(
+            words.nextStep,
+            "This key: serial 12 345 678. The first key: serial 87 654 321. "
+                + "Plug that one in and try again. No PIN try was used.")
+    }
+
+    func testAKeySetupCannotUseReadsAsTheKeySheetSaysIt() {
+        for error in [KeyError.NoDecryptionKey, .NoAuthenticationKey, .AuthenticationKeyNotEd25519(algorithm: "RSA")] {
+            let words = KeyErrorWords(error, entry: "x", table: .app)
+            XCTAssertEqual(
+                SetupWords.unusableKey(.key(error: error)),
+                SetupProblem(problem: words.problem, nextStep: words.nextStep))
+        }
     }
 
     func testABusyStoreIsSaidAsBusyAndNotAsADamagedFile() {

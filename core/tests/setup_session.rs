@@ -547,8 +547,8 @@ impl paw_core::key::CardConnection for BlankSlots {
 
 #[test]
 fn a_key_with_no_keys_generated_is_refused_before_any_pin() {
-    for (blank, reason) in
-        [(vec![1, 2], UnusableKeyReason::NoDecryptionKey), (vec![1], UnusableKeyReason::NoDecryptionKey), (vec![2], UnusableKeyReason::NoAuthenticationKey)]
+    for (blank, why) in
+        [(vec![1, 2], KeyError::NoDecryptionKey), (vec![1], KeyError::NoDecryptionKey), (vec![2], KeyError::NoAuthenticationKey)]
     {
         let sim = cached_login_key();
         let port = KeyPort::new(SimClock::new(1_790_000_000_000));
@@ -558,7 +558,7 @@ fn a_key_with_no_keys_generated_is_refused_before_any_pin() {
 
         let read = setup.read_key_from_session(session);
 
-        assert!(matches!(&read, Err(SetupError::UnusableKey { reason: found }) if *found == reason), "{blank:?}: {read:?}");
+        assert!(matches!(&read, Err(SetupError::UnusableKey { reason: UnusableKeyReason::Key { error } }) if *error == why), "{blank:?}: {read:?}");
         assert_eq!(setup.state(), SetupState::ReadKey);
         assert_eq!(sim.verify_attempts() + sim.pin_queries(), 0);
     }

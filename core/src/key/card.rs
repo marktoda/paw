@@ -74,8 +74,8 @@ impl KeyTouch {
 }
 
 /// One of the two key slots paw uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum KeySlot {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum KeySlot {
     Decryption,
     /// Signs SSH logins.
     Authentication,

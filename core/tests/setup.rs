@@ -10,15 +10,14 @@ mod support;
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use key_common::{Driver, PIN, WAIT, finish, is_touch, port_with};
 use paw_core::setup::Setup;
-use paw_core::key::{KeyError, KeyPort, KeySlot, KeyTouch};
+use paw_core::key::{KeyError, KeyPort, KeyTouch};
 use paw_core::task::KeyTaskState;
 use paw_core::sync::address::{AddressProblem, StoreAddress};
 use paw_core::remote::RemoteFailure;
-use paw_core::key::touch_clock::{TouchClock, TouchExpectation};
 use paw_core::setup::{SetupError, SetupFlow, SetupState};
 use paw_core::sim::{SimTouch, SimulatedKey};
 use paw_core::ssh::SshPublicKey;
@@ -174,8 +173,6 @@ fn setup_reads_the_key_checks_the_host_downloads_and_opens_one_entry() {
 
     let state = rig.setup.confirm_host(fingerprint).unwrap();
     assert_eq!(state, SetupState::NeedPin { address: address(&server) });
-    let session = rig.port.session().unwrap();
-    assert_eq!(session.touch_expectation(KeySlot::Authentication), TouchExpectation::Needed);
     // Checking the host and the key cost no signature and no PIN try.
     assert_eq!(sim.authentication_count(), 0);
     assert_eq!(server.logins(), 0);
@@ -183,7 +180,6 @@ fn setup_reads_the_key_checks_the_host_downloads_and_opens_one_entry() {
     let downloading = Driver::helpful(PIN, &sim);
     let state = rig.result(rig.download_by(&downloading)).unwrap();
     assert_eq!(state, SetupState::TestDecrypt { entries: 29 });
-    assert_eq!(session.touch_expectation(KeySlot::Decryption), TouchExpectation::Needed);
     assert_eq!(sim.authentication_count(), 1);
     assert!(downloading.saw(|s| matches!(s, KeyTaskState::Working { progress: Some(_) })));
     assert_eq!(git(&rig.repo(), &["rev-parse", "HEAD"]), server.tip());
@@ -461,23 +457,6 @@ fn an_unreadable_state_file_starts_setup_over() {
 // --- touch -----------------------------------------------------------------
 
 #[test]
-fn a_cached_touch_is_not_asked_for_again_within_its_window() {
-    let now = Instant::now();
-    let mut cached = TouchClock::new(KeyTouch::Cached);
-    assert_eq!(cached.expectation_at(now), TouchExpectation::Needed);
-    cached.used_at(now);
-    assert_eq!(cached.expectation_at(now + Duration::from_secs(5)), TouchExpectation::NotNeeded);
-    assert_eq!(cached.expectation_at(now + Duration::from_secs(14)), TouchExpectation::MayBeNeeded);
-    assert_eq!(cached.expectation_at(now + Duration::from_secs(60)), TouchExpectation::Needed);
-
-    let mut each = TouchClock::new(KeyTouch::EachUse);
-    each.used_at(now);
-    assert_eq!(each.expectation_at(now), TouchExpectation::Needed);
-    assert_eq!(TouchClock::new(KeyTouch::Off).expectation_at(now), TouchExpectation::NotNeeded);
-    assert_eq!(TouchClock::new(KeyTouch::Unknown).expectation_at(now), TouchExpectation::MayBeNeeded);
-}
-
-#[test]
 fn a_second_login_within_the_cached_window_does_not_ask_for_a_touch() {
     let sim = key_common::sim(SimTouch::Off, SimTouch::Cached, WAIT);
     let server = GitServer::start(&[sim.ssh_public_key()]);
@@ -492,8 +471,7 @@ fn a_second_login_within_the_cached_window_does_not_ask_for_a_touch() {
     assert!(matches!(error, SetupError::Fault { fault: paw_core::fault::Fault::Remote { failure: RemoteFailure::RepositoryMissing { .. } } }), "{error:?}");
     assert_eq!(first.count(is_touch), 1);
     assert_eq!(rig.setup.state(), SetupState::NeedPin { address: address(&server) });
-    let session = rig.port.session().unwrap();
-    assert_eq!(session.touch_expectation(KeySlot::Authentication), TouchExpectation::NotNeeded);
+    assert!(!rig.port.session().unwrap().login_touch_unsure());
 
     let second = Driver::helpful(PIN, &sim);
     rig.result(rig.download_by(&second)).unwrap_err();
@@ -675,6 +653,43 @@ fn set_up(sim: &Arc<SimulatedKey>, server: &GitServer) -> tempfile::TempDir {
     let done = rig.test_decrypt().unwrap();
     assert!(matches!(done, SetupState::Done { .. }), "{done:?}");
     rig.dir
+}
+
+/// `bytes` compressed, as gpg does it, then encrypted for `key`.
+fn compressed_for(key: &pgp::packet::PublicKey, bytes: Vec<u8>) -> Vec<u8> {
+    let mut rng = rand::thread_rng();
+    let mut plain = pgp::composed::MessageBuilder::from_bytes("", bytes);
+    plain.compression(pgp::types::CompressionAlgorithm::ZLIB);
+    let mut message = plain.seipd_v1(&mut rng, pgp::crypto::sym::SymmetricKeyAlgorithm::AES256);
+    message.encrypt_to_key(&mut rng, key).unwrap();
+    message.to_vec(&mut rng).unwrap()
+}
+
+#[test]
+fn a_first_entry_paw_cannot_show_still_proves_the_key() {
+    let sim = key(SimTouch::Off);
+    let mine = sim.decryption_key().unwrap();
+    let photo = paw_core::sim::fixture::encrypt(std::slice::from_ref(&mine), &[0xFF, 0xD8, 0xFF, 0xE0, 0x00]).unwrap();
+    // More text than paw opens as an entry.
+    let long = compressed_for(&mine, vec![b'a'; 2 << 20]);
+    for first in [photo, long] {
+        let server = GitServer::start(&[sim.ssh_public_key()]);
+        push_files(
+            &server,
+            &[
+                (".gpg-id", format!("{}\n", sim.fingerprint_hex()).into_bytes()),
+                ("a-first.gpg", first),
+                ("bank.gpg", encrypted_for(std::slice::from_ref(&mine), "mine\n")),
+            ],
+        );
+        let rig = Rig::new(&sim, &server);
+        rig.at_need_pin();
+        rig.download().unwrap();
+
+        let done = rig.test_decrypt().unwrap();
+
+        assert_eq!(done, SetupState::Done { opened: "a-first".into(), entries: 2 });
+    }
 }
 
 #[test]

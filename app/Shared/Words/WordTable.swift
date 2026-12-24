@@ -2,10 +2,10 @@ import Foundation
 
 /// The sentences that differ by where paw speaks. The app has room to say
 /// what happened and why; AutoFill, a sheet over another app's form, says
-/// what to do. A workflow picks its table when it is made; every other
-/// sentence is the same in both.
+/// what to do; setup has no store yet whose key could be named. A workflow
+/// picks its table when it is made; every other sentence is the same in all.
 struct WordTable: Sendable {
-    /// The key plugged in is not the store's.
+    /// The key plugged in is not the one expected.
     let differentKey: @Sendable (KeyMismatch) -> KeyErrorWords
     /// The key is in, but reading it failed.
     let keyUnreadable: @Sendable (Swift.Error) -> KeyErrorWords
@@ -15,11 +15,8 @@ struct WordTable: Sendable {
 
     static let app: WordTable = WordTable(
         differentKey: { mismatch in
-            KeyErrorWords(
-                problem: "This isn't the key this store was set up with",
-                nextStep: "This key: \(KeyErrorWords.spoken(mismatch.presented)). "
-                    + "The store's key: \(KeyErrorWords.spoken(mismatch.enrolled)). "
-                    + "Plug that one in and try again. No PIN try was used.")
+            WordTable.namingBothKeys(
+                mismatch, problem: "This isn't the key this store was set up with", expected: "The store's key")
         },
         keyUnreadable: { error in
             let why: String
@@ -51,6 +48,15 @@ struct WordTable: Sendable {
             let said = paw.flatMap(FaceIdWords.problem) ?? describe(error)
             return Notice(problem: said, nextStep: nextStep, keyEntry: entry)
         })
+
+    /// `problem`, then both keys: the one in, and the one called `expected`.
+    static func namingBothKeys(_ mismatch: KeyMismatch, problem: String, expected: String) -> KeyErrorWords {
+        KeyErrorWords(
+            problem: problem,
+            nextStep: "This key: \(KeyErrorWords.spoken(mismatch.presented)). "
+                + "\(expected): \(KeyErrorWords.spoken(mismatch.enrolled)). "
+                + "Plug that one in and try again. No PIN try was used.")
+    }
 
     static let autoFill = WordTable(
         differentKey: { _ in

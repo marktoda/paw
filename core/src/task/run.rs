@@ -377,7 +377,7 @@ impl KeyTask {
                 Ok(result) => KeyTaskState::ended(result),
                 Err(_) => {
                     core.panicked.store(true, Ordering::SeqCst);
-                    KeyTaskState::Failed { error: KeyError::Internal { detail: "paw hit an internal error".into() } }
+                    KeyTaskState::Failed { error: KeyError::Internal { detail: "the task stopped unexpectedly".into() } }
                 }
             };
             core.set(end);

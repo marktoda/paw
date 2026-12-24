@@ -292,7 +292,7 @@ Toolbar: **Edit**, and a menu with Rename or Move, "Always ask for my key", "For
 - An edit, a rename or a move re-seals the entry's Face ID copy for the time it had left. A new entry gets a copy for the usual length.
 - Who paw may encrypt to, and how a `.gpg-id` change is accepted, is in 3.7. A folder whose list changed refuses saving with `RecipientsChanged` (old and new lines) until it is accepted.
 - Names are checked for collisions ignoring letter case and Unicode normalisation, as APFS does.
-- The generator takes a policy; the button uses the fixed default (20 characters, all four classes, a conservative symbol set, look-alikes left out). There is no word mode: no word list with a clear licence is embedded yet.
+- The generator takes a policy. The form starts with the default (20 characters, all four classes, a conservative symbol set, look-alikes left out) and can change the length, symbols and look-alikes. There is no word mode: no word list with a clear licence is embedded yet.
 
 ### 2.9 Sync
 
@@ -654,7 +654,7 @@ The extension is the same Swift and the same core library as the app, opened rea
 
 - **Key tasks.** A key sheet is a `KeyTaskDriver` (`app/Shared/KeyTaskDriver.swift`) following the core's `KeyTask`; whether a key sheet is up, and what it shows, is said there alone. `KeyTaskSheet` draws it and `.keySheetPresentation` presents it. A workflow starts it with a `KeyJob<Step>`: how to begin the task, its words (`KeyErrorWords.Context`), its Working line, what becomes of its end whether the sheet still follows it or let it go (Cancel, Lock now, Try again), and a hold (`BackgroundTime`) kept until the task really ends. The end is a `KeyTaskEnd<Step>`, `Step` being the workflow's own failure (`SyncError`, `SetupError`, or `Never`). Opening an entry is one job, `KeyOpen`, in the app and in AutoFill. A store's drivers all read the key through its one `KeyReader` (`KeyTaskDrivers`).
 - **Stores.** `StoreRootModel` (`app/Paw/Setup/StoreRoot.swift`) shows setup until a store is set up, then Home. One key port serves both, so the PIN typed during setup is still held on Home. `StoreSession` is everything one open store has, built complete from `StoreSession.Parts` (the set-up store and the simulator's fixture differ only there): `LiveStore`, `LiveCopies` (the Face ID copies as shown; every change to them goes through it and reads the list again), the key port and reader, `StoreEdits`, `SyncModel`, the GitHub sign-in and AutoFill's suggestions. `AppModel` is the screens over one session: navigation, the key sheet that opens entries, the open entries.
-- **Words.** Sentences live in words files by domain (`app/Shared/Words`, `app/Paw/Words`). The core decides what went wrong; Swift words it. What differs between the app and AutoFill is a `WordTable`, which a workflow picks when it is made.
+- **Words.** Sentences live in words files by domain (`app/Shared/Words`, `app/Paw/Words`). The core decides what went wrong; Swift words it. What differs between the app, setup and AutoFill is a `WordTable`, which a workflow picks when it is made.
 - **Settings.** `app/Paw/Settings` holds the Settings sheet's sections, including Key diagnostics (`KeyDiagnosticsView`: what the key said, the key log, Copy diagnostics) and the touch timeout check (`TouchTimeoutCheck`), which runs as a key task and shows the key sheet's stages inline.
 - iPhone: a navigation stack. iPad in regular width: three columns (`SplitRootView`). `RootView` picks by size class.
 

@@ -100,15 +100,21 @@ struct KeyErrorWords: Equatable {
         case .EntryUnreadable(let detail):
             problem = "\(entry) can't be read"
             nextStep = "Its file may be damaged (\(detail))."
+        case .NotText:
+            problem = "\(entry) can't be read"
+            nextStep = notTextSentence
         case .StoreBusy:
             problem = StoreBusyWords.problem
             nextStep = StoreBusyWords.nextStep
         case .DecryptFailed:
             problem = "This key couldn't open \(entry)"
             nextStep = "It may be encrypted for another key."
-        case .Reader(let detail), .Internal(let detail):
+        case .Reader(let detail):
             problem = "Your key gave an error"
             nextStep = "Unplug it, plug it back in and try again. The key said: \(detail)."
+        case .Internal(let detail):
+            problem = "Something went wrong in paw"
+            nextStep = "Try again. Details: \(detail)."
         }
     }
 

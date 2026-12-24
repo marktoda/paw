@@ -80,8 +80,7 @@ final class EntryFormModel {
         !setupKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// The generator's options. Length and the two switches are the ones
-    /// offered; the rest stay as the core's default policy has them.
+    /// The generator's options.
     var policy: PasswordPolicy = defaultPasswordPolicy()
     /// The last password the generator made.
     private(set) var generated: String?

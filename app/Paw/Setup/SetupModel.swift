@@ -170,7 +170,7 @@ final class SetupModel {
     /// Why the key in could not be read (its session not opened), or that
     /// this iPhone can't read one, for the Plug in screen.
     var attachProblem: KeyErrorWords? {
-        reader.problemWords(table: .app)
+        reader.problemWords(table: .setup)
     }
 
     /// The key was read, or reading it failed. On Plug in, a key read is
@@ -617,7 +617,7 @@ extension SetupModel {
                 return task
             },
             words: { [weak self] in
-                KeyErrorWords.Context(entry: self?.entryName ?? StoreWords.asEntry)
+                KeyErrorWords.Context(entry: self?.entryName ?? StoreWords.asEntry, table: .setup)
             },
             working: { [weak self] progress in
                 self?.working(purpose, progress) ?? ("", nil)
