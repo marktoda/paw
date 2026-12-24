@@ -677,6 +677,43 @@ fn set_up(sim: &Arc<SimulatedKey>, server: &GitServer) -> tempfile::TempDir {
     rig.dir
 }
 
+/// `bytes` compressed, as gpg does it, then encrypted for `key`.
+fn compressed_for(key: &pgp::packet::PublicKey, bytes: Vec<u8>) -> Vec<u8> {
+    let mut rng = rand::thread_rng();
+    let mut plain = pgp::composed::MessageBuilder::from_bytes("", bytes);
+    plain.compression(pgp::types::CompressionAlgorithm::ZLIB);
+    let mut message = plain.seipd_v1(&mut rng, pgp::crypto::sym::SymmetricKeyAlgorithm::AES256);
+    message.encrypt_to_key(&mut rng, key).unwrap();
+    message.to_vec(&mut rng).unwrap()
+}
+
+#[test]
+fn a_first_entry_paw_cannot_show_still_proves_the_key() {
+    let sim = key(SimTouch::Off);
+    let mine = sim.decryption_key().unwrap();
+    let photo = paw_core::sim::fixture::encrypt(std::slice::from_ref(&mine), &[0xFF, 0xD8, 0xFF, 0xE0, 0x00]).unwrap();
+    // More text than paw opens as an entry.
+    let long = compressed_for(&mine, vec![b'a'; 2 << 20]);
+    for first in [photo, long] {
+        let server = GitServer::start(&[sim.ssh_public_key()]);
+        push_files(
+            &server,
+            &[
+                (".gpg-id", format!("{}\n", sim.fingerprint_hex()).into_bytes()),
+                ("a-first.gpg", first),
+                ("bank.gpg", encrypted_for(std::slice::from_ref(&mine), "mine\n")),
+            ],
+        );
+        let rig = Rig::new(&sim, &server);
+        rig.at_need_pin();
+        rig.download().unwrap();
+
+        let done = rig.test_decrypt().unwrap();
+
+        assert_eq!(done, SetupState::Done { opened: "a-first".into(), entries: 2 });
+    }
+}
+
 #[test]
 fn a_team_line_at_the_top_is_not_bound_to_the_card_that_opened_a_personal_entry() {
     let sim = key(SimTouch::Off);

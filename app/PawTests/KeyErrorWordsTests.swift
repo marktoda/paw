@@ -37,6 +37,13 @@ final class KeyErrorWordsTests: XCTestCase {
             KeyErrorWords(problem: "A PIN has 6 to 127 characters", nextStep: "Enter it again; no try was used."))
     }
 
+    func testAnEntryThatIsNotTextIsNotCalledDamaged() {
+        XCTAssertEqual(
+            KeyErrorWords(.NotText, entry: "photo", table: .app),
+            KeyErrorWords(problem: "photo can't be read", nextStep: "This entry is not text, so paw cannot show it."))
+        XCTAssertEqual(describe(PawError.NotText), "This entry is not text, so paw cannot show it.")
+    }
+
     func testAReaderErrorQuotesTheKey() {
         let words = KeyErrorWords(.Reader(detail: "6F00"), entry: "x", table: .app)
         XCTAssertEqual(words.problem, "Your key gave an error")

@@ -100,6 +100,9 @@ struct KeyErrorWords: Equatable {
         case .EntryUnreadable(let detail):
             problem = "\(entry) can't be read"
             nextStep = "Its file may be damaged (\(detail))."
+        case .NotText:
+            problem = "\(entry) can't be read"
+            nextStep = notTextSentence
         case .StoreBusy:
             problem = StoreBusyWords.problem
             nextStep = StoreBusyWords.nextStep

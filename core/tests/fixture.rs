@@ -279,7 +279,7 @@ fn an_entry_that_is_not_text_opens_as_an_error() {
     std::fs::write(dir.join("photo.gpg"), binary).unwrap();
     let store = PassStore::open(state.path().to_str().unwrap().into()).unwrap();
     let refused = plugged_key(key).open(&store, PIN, "photo").result.err().unwrap();
-    assert_eq!(refused, KeyError::EntryUnreadable { detail: "it is not text".into() });
+    assert_eq!(refused, KeyError::NotText);
     assert!(matches!(OpenedEntry::decrypted("x", vec![0xC3, 0x28], vec![0; 32]), Err(PawError::NotText)));
 }
 
