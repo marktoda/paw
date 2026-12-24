@@ -26,9 +26,8 @@ use russh::{Channel, ChannelMsg, Disconnect};
 use crate::fault::Fault;
 use crate::git_transport::{self, Carrier, DOWNLOAD_LIMIT, DownloadCap};
 use crate::PawError;
-use crate::key::KeyError;
 use crate::remote::RemoteFailure;
-use crate::key::{SignFailure, SshSigner};
+use crate::key::{Halt, SshSigner};
 use crate::ssh::SshPublicKey;
 
 /// How long to wait for the TCP connection and SSH handshake.
@@ -299,7 +298,7 @@ impl russh::Signer for ProbeOnly {
 
 /// Why a login did not finish, in the signer's error type.
 enum LoginError {
-    Key(SignFailure),
+    Halt(Halt),
     /// The session closed during the login.
     Closed,
     /// [`ProbeOnly`] does not sign.
@@ -316,8 +315,7 @@ impl From<russh::SendError> for LoginError {
 impl LoginError {
     fn on(self, remote: &Remote) -> ConnectError {
         match self {
-            Self::Key(SignFailure::Key(error)) => ConnectError::Key(error),
-            Self::Key(SignFailure::Cancelled) => ConnectError::Cancelled,
+            Self::Halt(halt) => ConnectError::Halt(halt),
             Self::Closed | Self::OnlyAsking => {
                 ConnectError::Fault(unreachable(&remote.host, "the connection closed during login"))
             }
@@ -395,12 +393,9 @@ struct LoginSigner<'a>(&'a dyn SshSigner);
 /// Why [`Connection::open`] did not log in.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectError {
-    /// The key failed to sign the login (no touch, unplugged, PIN gone).
+    /// The key did not sign the login.
     #[error(transparent)]
-    Key(KeyError),
-    /// The key task was cancelled during the login.
-    #[error("cancelled")]
-    Cancelled,
+    Halt(Halt),
     /// The host, the network or the host key.
     #[error(transparent)]
     Fault(Fault),
@@ -424,7 +419,7 @@ impl russh::Signer for LoginSigner<'_> {
         // This blocks, possibly on a touch. It runs on the thread that called
         // `Connection::open`, not on the runtime's worker, so the session
         // keeps answering the host meanwhile.
-        let signature = self.0.sign(&signed).map_err(LoginError::Key)?;
+        let signature = self.0.sign(&signed).map_err(LoginError::Halt)?;
 
         // russh wants the signed data back with the SSH signature appended:
         // string(string(algorithm) string(signature)).

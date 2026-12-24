@@ -62,11 +62,13 @@ impl std::fmt::Debug for Pin {
     }
 }
 
-/// Why a key task's work stopped.
-#[derive(Debug)]
-pub(crate) enum Halt {
+/// Why work with the key stopped.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Halt {
+    #[error(transparent)]
     Fail(KeyError),
-    /// The task was cancelled.
+    /// The task the work was for was cancelled.
+    #[error("cancelled")]
     Cancelled,
 }
 

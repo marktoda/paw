@@ -24,11 +24,11 @@ pub use kdf::PinKdfStatus;
 pub use keylog::{KeyLogLine, clear_key_log, key_log, key_log_text};
 pub use port::KeyPort;
 pub(crate) use decrypt::Plan;
-pub(crate) use session::{FirstStage, Halt, PinPrompt};
+pub(crate) use session::{FirstStage, PinPrompt};
 pub(crate) use signer::authenticate;
 pub(crate) use task::TaskSide;
-pub use session::KeySession;
-pub use signer::{SessionSigner, SignFailure, SshSigner};
+pub use session::{Halt, KeySession};
+pub use signer::{SessionSigner, SshSigner};
 
 /// paw forgets the PIN once it has spent this long in the background
 /// (owner's decision; locking the phone alone does not count).

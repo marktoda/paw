@@ -19,21 +19,7 @@ pub trait SshSigner: Send + Sync {
 
     /// Signs `data` and returns the bare signature (64 bytes for ed25519).
     /// May block for as long as the key waits for a touch.
-    fn sign(&self, data: &[u8]) -> Result<Vec<u8>, SignFailure>;
-}
-
-/// Why a signer gave no signature.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SignFailure {
-    Key(KeyError),
-    /// The task the signer belongs to was cancelled.
-    Cancelled,
-}
-
-impl From<KeyError> for SignFailure {
-    fn from(error: KeyError) -> Self {
-        Self::Key(error)
-    }
+    fn sign(&self, data: &[u8]) -> Result<Vec<u8>, Halt>;
 }
 
 pub struct SessionSigner {
@@ -70,23 +56,22 @@ impl SshSigner for SessionSigner {
         &self.public_key
     }
 
-    fn sign(&self, data: &[u8]) -> Result<Vec<u8>, SignFailure> {
+    fn sign(&self, data: &[u8]) -> Result<Vec<u8>, Halt> {
         if self.task.cancelled() {
-            return Err(SignFailure::Cancelled);
+            return Err(Halt::Cancelled);
         }
         let result = self.session.run(self.task.as_ref(), |job| {
             job.unlock(None)?;
             authenticate(job, &self.task, data)
         });
         match result {
-            Ok(_) if self.task.cancelled() => Err(SignFailure::Cancelled),
+            Ok(_) if self.task.cancelled() => Err(Halt::Cancelled),
             Ok(signature) => {
                 self.task.show_working();
                 Ok(signature)
             }
-            Err(CardStop::AskPin(Some(error)) | CardStop::Halt(Halt::Fail(error))) => Err(error.into()),
-            Err(CardStop::AskPin(None)) => Err(KeyError::PinForgotten.into()),
-            Err(CardStop::Halt(Halt::Cancelled)) => Err(SignFailure::Cancelled),
+            Err(CardStop::AskPin(why)) => Err(why.unwrap_or(KeyError::PinForgotten).into()),
+            Err(CardStop::Halt(halt)) => Err(halt),
         }
     }
 }

@@ -8,7 +8,6 @@
 use super::integrate::{self, IntegrateReport, Integration, Plan, Replaced};
 use super::transport::{ConnectError, Connection, Remote};
 use super::{OpenStore, PushError, SyncError, TransferCallback, fetch_branches, push_tip};
-use crate::key::KeyError;
 use crate::remote::RemoteFailure;
 use crate::lock::{Exclusive, Shared, StoreDirs};
 use crate::key::{Halt, SshSigner};
@@ -105,7 +104,7 @@ fn reborrow<'b>(progress: &'b mut Option<TransferCallback<'_>>) -> Option<Transf
 ///
 /// Fails with the key's own error if the key did not sign the login, else
 /// with the sync's.
-pub(crate) fn run_until<E: From<KeyError> + From<Halt> + From<SyncError>>(
+pub(crate) fn run_until<E: From<Halt> + From<SyncError>>(
     remote: &Remote,
     signer: &dyn SshSigner,
     dirs: &StoreDirs,
@@ -116,8 +115,7 @@ pub(crate) fn run_until<E: From<KeyError> + From<Halt> + From<SyncError>>(
 ) -> Result<SyncReport, E> {
     let connection = match Connection::open(remote, signer) {
         Ok(connection) => connection,
-        Err(ConnectError::Key(error)) => return Err(error.into()),
-        Err(ConnectError::Cancelled) => return Err(Halt::Cancelled.into()),
+        Err(ConnectError::Halt(halt)) => return Err(halt.into()),
         Err(ConnectError::Fault(error)) => return Err(SyncError::from(error).into()),
     };
     let store = OpenStore::open(dirs).map_err(SyncError::from)?;
