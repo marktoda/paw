@@ -12,7 +12,10 @@ final class ServerKeysModel {
     /// The key the server presented, waiting for Trust.
     private(set) var presented: ServerKey?
     private(set) var checking = false
-    private(set) var problem: (title: String, detail: String)?
+    /// Why the last forget, check or trust stopped; until the next one.
+    private var stepProblem: (title: String, detail: String)?
+    /// Why `keys` couldn't be read the last time.
+    private var unread: String?
 
     @ObservationIgnored private let sync: StoreSync
     /// Server keys forgotten since the store was opened, by host: so the
@@ -24,6 +27,10 @@ final class ServerKeysModel {
     init(sync: StoreSync) {
         self.sync = sync
         read()
+    }
+
+    var problem: (title: String, detail: String)? {
+        stepProblem ?? unread.map { ("Couldn't read the server key", $0) }
     }
 
     var host: String {
@@ -44,8 +51,9 @@ final class ServerKeysModel {
     func read() {
         do {
             keys = try sync.serverKeys()
+            unread = nil
         } catch {
-            problem = ("Couldn't read the server key", describe(error))
+            unread = describe(error)
         }
     }
 
@@ -55,9 +63,9 @@ final class ServerKeysModel {
         do {
             try BackgroundTime.run("Server key") { try sync.forgetHostKey() }
             forgotten[host, default: []].formUnion(pinned.map(\.fingerprint))
-            problem = nil
+            stepProblem = nil
         } catch {
-            problem = ("The server key wasn't forgotten", describe(error))
+            stepProblem = ("The server key wasn't forgotten", describe(error))
         }
         read()
     }
@@ -65,7 +73,7 @@ final class ServerKeysModel {
     /// Connects without the key and without logging in: network only.
     func check() {
         checking = true
-        problem = nil
+        stepProblem = nil
         let sync = sync
         workQueue.async { [weak self] in
             let result = Handoff(value: Result { try sync.checkServerKey() })
@@ -83,7 +91,7 @@ final class ServerKeysModel {
         case .success(let key):
             presented = key
         case .failure(let error):
-            problem = ("Couldn't reach the server", describe(error))
+            stepProblem = ("Couldn't reach the server", describe(error))
         }
     }
 
@@ -105,10 +113,10 @@ final class ServerKeysModel {
     private func trusted(_ result: Result<Void, Error>, host: String) {
         presented = nil
         if case .failure(let error) = result {
-            problem = ("The server key wasn't trusted", describe(error))
+            stepProblem = ("The server key wasn't trusted", describe(error))
         } else {
             forgotten[host] = nil
-            problem = nil
+            stepProblem = nil
         }
         read()
     }
