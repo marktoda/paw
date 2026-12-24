@@ -22,19 +22,16 @@ extension StoreLocation {
     /// `scripts/install.sh` signs with). A file created later in a
     /// protected folder takes the folder's class; this runs again when
     /// Home opens after setup, to catch any that didn't.
-    ///
-    /// Returns the items the system refused.
-    @discardableResult
-    func protect() -> [URL] {
-        let manager = FileManager.default
+    func protect() {
         let items = allItems()
-        let refused = items.filter { url in
-            (try? manager.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)) == nil
+        for url in items {
+            // Nothing the person could do about one the system refuses.
+            try? FileManager.default.setAttributes(
+                [.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
         }
         #if DEBUG && targetEnvironment(simulator)
-        ProtectionLog.record(items, refused: refused)
+        ProtectionLog.record(items)
         #endif
-        return refused
     }
 
     /// `root` and everything under it.
