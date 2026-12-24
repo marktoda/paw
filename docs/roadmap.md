@@ -118,7 +118,7 @@ Things that are easy to lose track of because nothing fails when they are missin
 | The Release build ran on the phone for the first time 2026-11-24 (run 45525329289) | the owner has not yet reported on it |
 | Held-back changes are re-encrypted only by hand ("Re-encrypt N changes" in the sync sheet, one touch each) | never tried with a real key or a real recipients change |
 | Three entries in the owner's store are encrypted to old keys | paw cannot open them; needs the owner |
-| Swift unit tests cover the models (67); screens are still tested by clicking through the simulator | slow |
+| Swift unit tests cover the models; screens are still tested by clicking through the simulator | slow |
 | Background-time wrapping, file protection, keyboard refusal, auto-close on lock | built, never observed on the device |
 | Once in CI (run 45551662841) the app stopped running when the folder picker in the new-password form was tapped; it did not repeat | likely killed while unresponsive: the form read the store on the main thread, fixed in batch 6; CI keeps crash reports now |
 
@@ -134,6 +134,7 @@ Batch 6 (2026-11-25): one-time codes in AutoFill (same matching and confirm rule
 
 Not built: saving a password from the extension (needs iOS 26.2; minimum is 26.0); replace key (design only: both keys in turn, one touch per password). libgit2's bundled xdiff is LGPL: decide before any App Store listing.
 
+## Needs the device
 
 | Check | Status |
 |---|---|
