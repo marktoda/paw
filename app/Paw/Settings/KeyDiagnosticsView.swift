@@ -221,7 +221,7 @@ struct KeyDiagnosticsView: View {
             try model.storeSession.keyPort.clearKeyLog()
             logProblem = nil
         } catch {
-            logProblem = String(describing: error)
+            logProblem = describe(error)
         }
         loadLog()
     }
