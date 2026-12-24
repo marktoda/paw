@@ -8,7 +8,6 @@ import XCTest
 /// going back, and an open that finishes after Cancel.
 @MainActor
 final class ClosingTests: XCTestCase {
-    /// Replaces the UI test `LifecycleTests.testAnOpenEntryClosesWhenTheIPhoneLocks`.
     func testAnOpenEntryClosesWhenTheIPhoneLocks() async throws {
         let fixture = try Fixture()
         let model = fixture.model
@@ -25,7 +24,6 @@ final class ClosingTests: XCTestCase {
         XCTAssertEqual(model.path, [.entry(id)], "The screen stays, saying why")
     }
 
-    /// Replaces the UI test `LifecycleTests.testAnOpenEntryClosesWhenItsFaceIdTimeEnds`.
     func testAnOpenEntryClosesWhenItsFaceIdTimeEndsAndOpensAgainWithTheKey() async throws {
         let fixture = try Fixture(touch: true)
         let model = fixture.model
@@ -157,7 +155,6 @@ final class ClosingTests: XCTestCase {
         XCTAssertNil(model.closedEntry(id), "Gone, not shown as closed")
     }
 
-    /// Replaces the UI test `LifecycleTests.testAnOpenThatFinishesAfterCancelRemovesOnlyItsOwnCopy`.
     func testAnOpenThatFinishesAfterCancelRemovesOnlyItsOwnCopy() async throws {
         let fixture = try Fixture()
         let model = fixture.model

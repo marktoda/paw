@@ -22,44 +22,20 @@ extension StoreLocation {
     /// `scripts/install.sh` signs with). A file created later in a
     /// protected folder takes the folder's class; this runs again when
     /// Home opens after setup, to catch any that didn't.
-    ///
-    /// Returns how many items could not be protected.
-    @discardableResult
-    func protect() -> Int {
-        let manager = FileManager.default
-        var failures = 0
-        for url in allItems() {
-            do {
-                try manager.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
-            } catch {
-                failures += 1
-            }
+    func protect() {
+        let items = allItems()
+        for url in items {
+            // Nothing the person could do about one the system refuses.
+            try? FileManager.default.setAttributes(
+                [.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
         }
-        return failures
+        #if DEBUG && targetEnvironment(simulator)
+        ProtectionLog.record(items)
+        #endif
     }
 
-    #if DEBUG && targetEnvironment(simulator)
-    /// "items 42 · refused 0 · complete 42 · other 0 · unset 0": every
-    /// item under `root`, how many refused `.complete` when set again now,
-    /// and the classes read back, for the simulator's Settings readback.
-    /// The simulator's file system accepts the class but does not record
-    /// it, so there every item reads back unset; a device records it.
-    func protectionSummary() -> String {
-        let refused = protect()
-        let manager = FileManager.default
-        var complete = 0, other = 0, unset = 0
-        for url in allItems() {
-            switch (try? manager.attributesOfItem(atPath: url.path))?[.protectionKey] as? FileProtectionType {
-            case .complete?: complete += 1
-            case nil: unset += 1
-            default: other += 1
-            }
-        }
-        return "items \(complete + other + unset) · refused \(refused) · complete \(complete) · other \(other) · unset \(unset)"
-    }
-    #endif
-
-    private func allItems() -> [URL] {
+    /// `root` and everything under it.
+    func allItems() -> [URL] {
         var items = [root]
         if let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) {
             for case let url as URL in walker {

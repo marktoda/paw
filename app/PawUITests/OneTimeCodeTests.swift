@@ -38,11 +38,7 @@ final class OneTimeCodeTests: PawUITestCase {
     func testAddingASetupKeyInTheEditorShowsTheCode() {
         launchFixture()
         tap("folder-web")
-        tap("entry-gitlab.com")
-        expectLabel("key-sheet-purpose", contains: "Open gitlab.com")
-        enterPin(Self.pin)
-        touchTheKey()
-        expectLabel("entry-title", contains: "gitlab.com")
+        openWithKey("gitlab.com")
         expectAbsent("field-one-time-code", "gitlab.com has no one-time code yet")
 
         tap("entry-edit")

@@ -14,17 +14,8 @@ final class AutoFillTests: PawUITestCase {
         return "filled user=you@example.com password-length=\(githubPassword.count) password-sha=\(digest.prefix(12))"
     }()
 
-    private func launchProvider(_ arguments: [String]) {
-        app.launchArguments = ["-pawAppearance", "light"] + keyArguments() + arguments
-        app.launch()
-    }
-
     private func expectResult(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
         expectLabel("autofill-result", contains: text, file: file, line: line)
-    }
-
-    private func row(_ path: String) -> String {
-        "autofill-entry-\(path)"
     }
 
     /// From the list: the entry with PIN and touch, then the harness's result.
@@ -63,13 +54,6 @@ final class AutoFillTests: PawUITestCase {
         launchProvider(["-pawHostProvider", "https://github.com.attacker.example/login"])
         expectLabel("autofill-no-match", contains: "github.com.attacker.example")
         expectAbsent(row("web/github.com"), "A lookalike site must not be offered github.com")
-    }
-
-    private func search(_ text: String) {
-        let search = app.searchFields.firstMatch
-        XCTAssertTrue(waitToExist(search, timeout: Self.patience), "The list should have a search field")
-        focus(search)
-        search.typeText(text)
     }
 
     // MARK: Another site's password

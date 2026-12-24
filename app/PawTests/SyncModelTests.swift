@@ -9,15 +9,6 @@ final class SyncModelTests: XCTestCase {
         try XCTUnwrap(fixture.model.storeSession.syncing, "The fixture store should sync", file: file, line: line)
     }
 
-    /// The sheet asks for the PIN and gets it.
-    private func passPin(_ sync: SyncModel, file: StaticString = #filePath, line: UInt = #line) async {
-        await waitFor("the PIN, the sheet is at \(String(describing: sync.keyStage))", file: file, line: line) {
-            sync.keyStage == .pin(triesLeft: 3, forgotten: false)
-        }
-        sync.keyTask.pin = Fixture.pin
-        sync.keyTask.continueWithPin()
-    }
-
     /// The task ends: Done, or the status page after a failure.
     private func waitForTheEnd(_ sync: SyncModel, file: StaticString = #filePath, line: UInt = #line) async {
         await waitFor("the sync to end", timeout: 30, file: file, line: line) {
@@ -225,13 +216,5 @@ final class SyncModelTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
         sim.register(try SimRemote.serve(key: fixture.key, dir: dir.path, port: port), key: fixture.key)
         try addToHost(name)
-    }
-}
-
-private extension SyncModel {
-    /// The key sheet's stage, `nil` when the sheet is not following a task.
-    var keyStage: KeySheetStage? {
-        if case .key? = sheet?.mode { return keyTask.stage }
-        return nil
     }
 }

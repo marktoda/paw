@@ -262,6 +262,15 @@ private struct EditingModifier: ViewModifier {
         model.storeSession.edits
     }
 
+    /// How long Undo is offered.
+    private static var undoSeconds: Int {
+        #if DEBUG && targetEnvironment(simulator)
+        LaunchArgument.simUndoSecs.int ?? 8
+        #else
+        8
+        #endif
+    }
+
     private var formBinding: Binding<EntryFormPurpose?> {
         Binding(
             get: { edits.form },
@@ -285,7 +294,7 @@ private struct EditingModifier: ViewModifier {
                     .transition(.opacity)
                     .task(id: offer.id) {
                         AccessibilityNotification.Announcement("\(offer.message) Undo is available.").post()
-                        try? await Task.sleep(for: .seconds(8))
+                        try? await Task.sleep(for: .seconds(Self.undoSeconds))
                         if !Task.isCancelled {
                             edits.undoOfferEnded(offer)
                         }

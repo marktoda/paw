@@ -70,6 +70,23 @@ class PawUITestCase: XCTestCase {
         expect("home-title", timeout: Self.patience)
     }
 
+    /// First-run setup (`-pawSetup 1`) against the simulated git host.
+    /// `keep` keeps what earlier launches set up; otherwise setup starts
+    /// from nothing.
+    func launchSetup(appearance: String = "light", keep: Bool = false, extra: [String] = []) {
+        app.launchArguments = ["-pawSetup", "1", "-pawAppearance", appearance] + keyArguments()
+            + (keep ? ["-pawSetupKeep", "1"] : []) + extra
+        app.launch()
+    }
+
+    /// The AutoFill provider's screens, hosted in the app by the debug
+    /// harness: `arguments` say what is asked of it (`-pawHostProvider`,
+    /// `-pawHostProviderEntry`).
+    func launchProvider(_ arguments: [String], appearance: String = "light") {
+        app.launchArguments = ["-pawAppearance", appearance] + keyArguments() + arguments
+        app.launch()
+    }
+
     // MARK: Waiting
 
     /// Checks `condition` now, then again every 0.05 s to 0.5 s until it
@@ -322,6 +339,85 @@ class PawUITestCase: XCTestCase {
         XCTAssertTrue(waitUntil(timeout: Self.patience) { app.state == .runningForeground }, "paw should be back")
     }
 
+    // MARK: Typing
+
+    /// Types into a form field, replacing what is there.
+    func type(_ text: String, into identifier: String, file: StaticString = #filePath, line: UInt = #line) {
+        let field = scrollTo(identifier, file: file, line: line)
+        focus(field, file: file, line: line)
+        let current = (field.value as? String) ?? ""
+        let placeholder = field.placeholderValue ?? ""
+        if !current.isEmpty && current != placeholder {
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+        }
+        if !text.isEmpty {
+            // The form can redraw and take the keyboard away between the tap
+            // and the typing; typing then fails outright, so take it back.
+            if !hasFocus(field) { focus(field, file: file, line: line) }
+            field.typeText(text)
+        }
+    }
+
+    /// Types into the search field of the list on screen.
+    func search(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(waitToExist(field, timeout: Self.patience), "The list should have a search field",
+                      file: file, line: line)
+        focus(field, file: file, line: line)
+        field.typeText(text)
+    }
+
+    /// Whether the field has the keyboard now.
+    func hasFocus(_ field: XCUIElement) -> Bool {
+        (field.value(forKey: "hasKeyboardFocus") as? Bool) == true
+    }
+
+    /// Taps the field until it has the keyboard.
+    func focus(_ field: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        for _ in 0..<3 {
+            field.tap()
+            if waitUntil(timeout: 5, { hasFocus(field) }) { return }
+        }
+        XCTFail("The field should take the keyboard", file: file, line: line)
+    }
+
+    // MARK: The entry form
+
+    /// Picks the form's folder from its menu.
+    func chooseFolder(_ folder: String, file: StaticString = #filePath, line: UInt = #line) {
+        // The first tap on the menu can be spent on putting the keyboard away.
+        let item = app.buttons[folder].firstMatch
+        for _ in 0..<3 where !item.exists {
+            tap("form-folder", file: file, line: line)
+            if waitUntil(timeout: 5, { item.exists }) { break }
+        }
+        tapWhenHittable(item, "The folder menu's \(folder)", file: file, line: line)
+        expectValue("form-folder", folder, file: file, line: line)
+    }
+
+    /// From Home or a folder: a new entry with a typed password, saved
+    /// without the key. `folder` is "" for the form's own.
+    func addEntry(_ name: String, folder: String, file: StaticString = #filePath, line: UInt = #line) {
+        tap("add-button", file: file, line: line)
+        expect("form-name", file: file, line: line)
+        type(name, into: "form-name", file: file, line: line)
+        if !folder.isEmpty {
+            chooseFolder(folder, file: file, line: line)
+        }
+        type("Typed-pass-42", into: "form-password", file: file, line: line)
+        expectEnabled("form-save", true, file: file, line: line)
+        tap("form-save", file: file, line: line)
+        expectGone("form-save", file: file, line: line)
+        expectNoKeySheet(file: file, line: line)
+        expectLabel("sim-last-app-toast", contains: "Saved. Not sent yet.", file: file, line: line)
+    }
+
+    /// Nothing was asked of the key by a save.
+    func expectNoKeySheet(file: StaticString = #filePath, line: UInt = #line) {
+        expectAbsent("key-sheet-purpose", "Saving should never ask for the key", file: file, line: line)
+        expectAbsent("pin-field", "Saving should never ask for the PIN", file: file, line: line)
+    }
+
     // MARK: The key sheet
 
     /// The PIN field, waited for.
@@ -359,20 +455,6 @@ class PawUITestCase: XCTestCase {
         XCTFail("The PIN field kept losing the keyboard", file: file, line: line)
     }
 
-    /// Whether the field has the keyboard now.
-    func hasFocus(_ field: XCUIElement) -> Bool {
-        (field.value(forKey: "hasKeyboardFocus") as? Bool) == true
-    }
-
-    /// Taps the field until it has the keyboard.
-    func focus(_ field: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        for _ in 0..<3 {
-            field.tap()
-            if waitUntil(timeout: 5, { hasFocus(field) }) { return }
-        }
-        XCTFail("The field should take the keyboard", file: file, line: line)
-    }
-
     /// How many characters the PIN field holds: it shows dots, or the PIN
     /// itself once Show is on; empty shows the placeholder.
     private func typedLength(_ field: XCUIElement) -> Int {
@@ -407,6 +489,46 @@ class PawUITestCase: XCTestCase {
         tapSimulated("simulated-touch-timeout", file: file, line: line)
     }
 
+    /// The key sheet for `purpose` is up: types the PIN if `pin`, touches the key
+    /// each time it waits for a touch, and waits for the sheet to finish.
+    /// Without `pin`, fails if the PIN is asked for.
+    func passKeySheet(purpose: String, pin: Bool, file: StaticString = #filePath, line: UInt = #line) {
+        expectLabel("key-sheet-purpose", contains: purpose, file: file, line: line)
+        if pin {
+            enterPin(Self.pin, file: file, line: line)
+            expectGone("pin-field", file: file, line: line)
+        }
+        let touch = element("touch-prompt")
+        let sheet = element("key-sheet-purpose")
+        let field = element("pin-field")
+        for _ in 0..<3 {
+            var asked = "nothing"
+            let settled = waitUntil(timeout: 45) {
+                if touch.exists {
+                    asked = "touch"
+                } else if !sheet.exists {
+                    asked = "finished"
+                } else if field.exists {
+                    asked = "pin"
+                }
+                return asked != "nothing"
+            }
+            guard settled else {
+                return XCTFail("The key sheet neither asked for anything nor finished", file: file, line: line)
+            }
+            switch asked {
+            case "touch":
+                tapSimulated("simulated-touch", file: file, line: line)
+                expectGone("touch-prompt", file: file, line: line)
+            case "pin":
+                return XCTFail("The PIN should still be held", file: file, line: line)
+            default:
+                return
+            }
+        }
+        expectGone("key-sheet-purpose", file: file, line: line)
+    }
+
     /// Waits until every key task the app started has ended, including any
     /// the sheet let go of (Cancel, Lock now), as the app's debug element
     /// `sim-key-tasks` reports. Only then does "nothing opened" mean anything.
@@ -431,13 +553,13 @@ class PawUITestCase: XCTestCase {
         expectGone("settings-done")
     }
 
-    /// Opens the Simulator row at the foot of Settings: its controls are
-    /// closed until it is tapped.
+    /// Opens the Simulator row at the foot of Settings or the sync sheet:
+    /// its controls are closed until it is tapped.
     func showSimulatorControls(file: StaticString = #filePath, line: UInt = #line) {
         let row = scrollTo("sim-controls", file: file, line: line)
         // A tap while a row above is still settling can miss: tap until open.
         for _ in 0..<3 where (row.value as? String) != "shown" {
-            row.tap()
+            tap("sim-controls", file: file, line: line)
             if waitUntil(timeout: 2, { (row.value as? String) == "shown" }) { break }
         }
         XCTAssertEqual(row.value as? String, "shown", "The simulator controls should open", file: file, line: line)
@@ -464,16 +586,146 @@ class PawUITestCase: XCTestCase {
         return value
     }
 
-    /// From Home: the web folder, then github.com with PIN and touch.
-    func openGitHubWithKey(askingForPin: Bool = true) {
-        tap("folder-web")
-        tap("entry-github.com")
-        expectLabel("key-sheet-purpose", contains: "Open github.com")
-        if askingForPin {
-            enterPin(Self.pin)
+    /// A line of Settings › Key diagnostics' key log that contains `text`,
+    /// scrolled down to: the list builds its rows lazily. The log is newest
+    /// first and this only scrolls down, so look for newer lines first.
+    func keyLogLine(containing text: String) -> XCUIElement {
+        let found = app.staticTexts.matching(
+            NSPredicate(format: "identifier == 'key-log-line' AND label CONTAINS %@", text)).firstMatch
+        var swipes = 0
+        while !waitToExist(found, timeout: 2) && swipes < 6 {
+            app.swipeUp()
+            swipes += 1
         }
+        return found
+    }
+
+    // MARK: Opening an entry
+
+    /// From Home: the web folder, then github.com with PIN and touch.
+    func openGitHubWithKey() {
+        tap("folder-web")
+        openWithKey("github.com")
+    }
+
+    /// Opens `name` in the folder on screen with the PIN and a touch.
+    func openWithKey(_ name: String) {
+        tap("entry-\(name)")
+        expectLabel("key-sheet-purpose", contains: "Open \(name)")
+        enterPin(Self.pin)
         touchTheKey()
-        expectLabel("entry-title", contains: "github.com")
+        expectLabel("entry-title", contains: name)
         expectGone("key-sheet-purpose")
+    }
+
+    /// The identifier of an entry's row in the AutoFill provider's list.
+    func row(_ path: String) -> String {
+        "autofill-entry-\(path)"
+    }
+}
+
+/// The walk through setup, a screen at a time. Each step waits for the
+/// screen it starts on and ends on the next. `shots` takes a picture of each.
+extension PawUITestCase {
+    /// Welcome to Home: the simulated host's address, its key trusted, the
+    /// PIN once, two touches.
+    func setUpStore(shots: Bool = false) {
+        setupToAddress(shots: shots)
+        setupToDownload(shots: shots)
+        setupFromDownload(shots: shots)
+    }
+
+    /// Welcome, "Your key", then the address screen.
+    func setupToAddress(shots: Bool = false) {
+        expect("setup-welcome")
+        if shots { snapshot("welcome") }
+        tap("setup-start")
+        expect("setup-your-key")
+        expectText("key-serial", contains: "serial")
+        if shots { snapshot("your-key") }
+        tapUntilGone("key-continue")
+        expect("repo-address")
+    }
+
+    /// Types the simulated host's address and trusts its key.
+    func setupToDownload(shots: Bool = false) {
+        tap("simulated-address")
+        expectText("address-reading", contains: "Connects to 127.0.0.1 as git")
+        if shots { snapshot("address") }
+        tap("address-connect")
+        setupTrustHost(shots: shots)
+    }
+
+    /// The host's fingerprint, trusted.
+    func setupTrustHost(shots: Bool = false) {
+        expect("setup-confirm-host")
+        expect("host-fingerprint")
+        if shots { snapshot("confirm-host") }
+        tap("host-trust")
+        expect("setup-download")
+        if shots { snapshot("download") }
+    }
+
+    /// The download, the key check and Done, to Home.
+    func setupFromDownload(shots: Bool = false) {
+        setupDownload(shots: shots)
+        setupCheck(shots: shots)
+        expectText("done-count", contains: "29 passwords")
+        if shots { snapshot("done") }
+        tap("done-open")
+        expect("home-title")
+    }
+
+    /// Download: the PIN once, a touch for the login.
+    func setupDownload(shots: Bool = false) {
+        tap("download-start")
+        enterPin(Self.pin)
+        expect("touch-prompt")
+        if shots { snapshot("download-touch") }
+        tapSimulated("simulated-touch")
+        if shots {
+            // What follows the touch: the clone with its progress ("412 of
+            // 1,240 · 1.2 MB"), or Done if the fixture has already arrived.
+            snapshot("download-progress")
+        }
+        expect("setup-check", timeout: 60)
+    }
+
+    /// The key check: no PIN (it is held), one touch.
+    func setupCheck(shots: Bool = false) {
+        if shots { snapshot("check") }
+        tap("check-start")
+        expect("touch-prompt")
+        expectAbsent("pin-field", "The PIN typed for the download should still be held")
+        touchTheKey()
+        expect("setup-done", timeout: 60)
+    }
+
+    // MARK: Through the simulated GitHub (`-pawSimGitHub`)
+
+    /// The repository the simulated GitHub serves the store as.
+    static let githubStore = "github-repo-mira/password-store"
+
+    /// Welcome to Home, the store chosen from GitHub.
+    func setUpThroughGitHub() {
+        setupToAddress()
+        openGitHubPicker()
+        authoriseOnGitHub()
+        tap(Self.githubStore)
+        setupTrustHost()
+        setupFromDownload()
+    }
+
+    /// "Choose from GitHub": the code shows.
+    func openGitHubPicker() {
+        tap("address-github")
+        expectText("github-code", contains: "WDJB-MJHT")
+        expect("github-waiting")
+    }
+
+    /// The person enters the code on GitHub: the list follows.
+    func authoriseOnGitHub() {
+        tap("sim-github-authorise")
+        expect("github-repositories")
     }
 }

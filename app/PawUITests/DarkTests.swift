@@ -6,15 +6,8 @@ import XCTest
 /// What each screen does is tested in light, by the other classes.
 final class DarkTests: PawUITestCase {
     func testTheMainScreensInDark() {
-        app.launchArguments = ["-pawSetup", "1", "-pawAppearance", "dark"] + keyArguments()
-        app.launch()
-        expect("setup-welcome")
-        snapshot("setup-welcome")
-        tap("setup-start")
-        expect("setup-your-key")
-        snapshot("setup-your-key")
-        tapUntilGone("key-continue")
-        expect("repo-address")
+        launchSetup(appearance: "dark")
+        setupToAddress(shots: true)
         snapshot("setup-address")
         app.terminate()
 
@@ -38,21 +31,15 @@ final class DarkTests: PawUITestCase {
         // date it opens the sync sheet.
         expectLabel("sync-pill", contains: "Updates need your key")
         tap("sync-pill")
-        // A touch is asked for unless the key's is still cached.
-        let purpose = expect("key-sheet-purpose")
-        let touch = element("touch-prompt")
-        _ = waitUntil(timeout: Self.patience) { touch.exists || !purpose.exists }
-        if touch.exists { tapSimulated("simulated-touch") }
-        expectGone("key-sheet-purpose")
+        passKeySheet(purpose: "Update your store", pin: false)
         expectLabel("sync-pill", contains: "Up to date")
         tap("sync-pill")
         expect("sync-sheet-done")
         snapshot("sync-sheet")
         app.terminate()
 
-        app.launchArguments = ["-pawAppearance", "dark", "-pawHostProvider", "https://github.com"] + keyArguments()
-        app.launch()
-        expect("autofill-entry-web/github.com")
+        launchProvider(["-pawHostProvider", "https://github.com"], appearance: "dark")
+        expect(row("web/github.com"))
         snapshot("autofill-list")
     }
 }

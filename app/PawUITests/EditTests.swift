@@ -18,74 +18,6 @@ final class EditTests: PawUITestCase {
         XCTAssertFalse(element("sim-last-app-toast").exists, "Nothing should have been saved", file: file, line: line)
     }
 
-    /// Types into a form field, replacing what is there.
-    private func type(_ text: String, into identifier: String, file: StaticString = #filePath, line: UInt = #line) {
-        let field = scrollTo(identifier, file: file, line: line)
-        focus(field, file: file, line: line)
-        let current = (field.value as? String) ?? ""
-        let placeholder = field.placeholderValue ?? ""
-        if !current.isEmpty && current != placeholder {
-            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
-        }
-        if !text.isEmpty {
-            // The form can redraw and take the keyboard away between the tap
-            // and the typing; typing then fails outright, so take it back.
-            if !hasFocus(field) { focus(field, file: file, line: line) }
-            field.typeText(text)
-        }
-    }
-
-    private func clear(_ identifier: String) {
-        type("", into: identifier)
-    }
-
-    private func chooseFolder(_ folder: String) {
-        // The first tap on the menu can be spent on putting the keyboard away.
-        let item = app.buttons[folder].firstMatch
-        for _ in 0..<3 where !item.exists {
-            tap("form-folder")
-            if waitUntil(timeout: 5, { item.exists }) { break }
-        }
-        XCTAssertTrue(item.exists, "The folder menu should list \(folder)")
-        item.tap()
-        expectValue("form-folder", folder)
-    }
-
-    private func expectNoKeySheet(file: StaticString = #filePath, line: UInt = #line) {
-        expectAbsent("key-sheet-purpose", "Saving should never ask for the key", file: file, line: line)
-        expectAbsent("pin-field", "Saving should never ask for the PIN", file: file, line: line)
-    }
-
-    /// From Home or a folder: a new entry with a typed password, saved.
-    private func addEntry(_ name: String, folder: String, username: String = "", password: String = "Typed-pass-42") {
-        tap("add-button")
-        expect("form-name")
-        type(name, into: "form-name")
-        if !folder.isEmpty {
-            chooseFolder(folder)
-        }
-        if !username.isEmpty {
-            type(username, into: "form-username")
-        }
-        type(password, into: "form-password")
-        expectEnabled("form-save", true)
-        tap("form-save")
-        expectGone("form-save")
-        expectNoKeySheet()
-    }
-
-    /// Opens `name` in the folder on screen with the PIN (first time) and a touch.
-    private func openWithKey(_ name: String, askingForPin: Bool = true) {
-        tap("entry-\(name)")
-        expectLabel("key-sheet-purpose", contains: "Open \(name)")
-        if askingForPin {
-            enterPin(Self.pin)
-        }
-        touchTheKey()
-        expectLabel("entry-title", contains: name)
-        expectGone("key-sheet-purpose")
-    }
-
     // MARK: Add
 
     func testAddingWithAGeneratedPasswordSavesWithoutAKeyPromptAndAppearsInItsFolderAndSearch() {
@@ -134,10 +66,7 @@ final class EditTests: PawUITestCase {
         goBack()
         goBack()
 
-        let search = app.searchFields.firstMatch
-        XCTAssertTrue(waitToExist(search, timeout: Self.patience), "Home should have a search field")
-        focus(search)
-        search.typeText("shop")
+        search("shop")
         expect("entry-shop.example")
     }
 
@@ -242,7 +171,8 @@ final class EditTests: PawUITestCase {
     }
 
     func testDeletingAnEntryRemovesItAndUndoBringsItBack() {
-        launch()
+        // The toast's own 8 seconds can pass before a slow machine taps it.
+        launch(extra: ["-pawSimUndoSecs", "600"])
         tap("folder-web")
         openWithKey("example.com")
         tap("entry-more")
@@ -252,11 +182,9 @@ final class EditTests: PawUITestCase {
         snapshot("delete-confirm")
         tap("entry-delete-confirm")
 
-        // Undo first: the toast lasts 8 seconds, and each look takes a
-        // moment on a slow machine.
-        let undo = expect("action-toast-button")
         expectLabel("action-toast-message", contains: "Deleted example.com.")
-        undo.tap()
+        expectGone("entry-example.com")
+        tapWhenHittable(element("action-toast-button"), "Undo")
         expect("entry-example.com")
         expectLabel("sim-last-app-toast", contains: "example.com is back.")
     }

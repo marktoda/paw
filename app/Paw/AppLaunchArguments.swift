@@ -43,6 +43,8 @@ enum LaunchArgument: String, CaseIterable, DebugLaunchArgument {
     case simAwayMs = "pawSimAwayMs"
     /// Number: seconds the system keeps a copied password on the pasteboard.
     case simPasteboardSecs = "pawSimPasteboardSecs"
+    /// Number: seconds the Undo toast stays up.
+    case simUndoSecs = "pawSimUndoSecs"
     /// Flag: launch as if the phone were locked (`SimLockedLaunch`).
     case simLockedLaunch = "pawSimLockedLaunch"
     /// Flag: a store left where paw kept it before (`LegacyStore`).
