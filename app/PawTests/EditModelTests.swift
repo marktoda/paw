@@ -70,17 +70,17 @@ final class EditModelTests: XCTestCase {
 
     /// The entry opened with the key and its edit form.
     private func editing(_ path: String) async throws -> (Fixture, OpenSession, EntryFormModel) {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let opened = await fixture.open(path)
         let session = try XCTUnwrap(fixture.model.session(try XCTUnwrap(opened)))
-        let form = try XCTUnwrap(fixture.model.storeSession.edits).editForm(session, focusName: false)
+        let form = fixture.model.storeSession.edits.editForm(session, focusName: false)
         return (fixture, session, form)
     }
 
     /// Saves the form and reads the password from the entry on screen, which
     /// then shows the file's new text.
     private func savedPassword(_ form: EntryFormModel, _ session: OpenSession, _ fixture: Fixture) throws -> String? {
-        XCTAssertTrue(try XCTUnwrap(fixture.model.storeSession.edits).save(form))
+        XCTAssertTrue(fixture.model.storeSession.edits.save(form))
         return try XCTUnwrap(fixture.model.session(session.id)).entry.password()
     }
 

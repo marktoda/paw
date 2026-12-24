@@ -150,7 +150,7 @@ final class SyncModelTests: XCTestCase {
     }
 
     func testAHistoryPutBackUnpausesSyncWithAChangeWaiting() async throws {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let sync = try syncModel(fixture)
         try addToHost("README")
         sync.check()
@@ -173,7 +173,7 @@ final class SyncModelTests: XCTestCase {
     }
 
     func testABackgroundCheckThatGotThroughClearsAnOlderFailedCheck() async throws {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let sync = try syncModel(fixture)
         let host = try XCTUnwrap(SimRemoteHandle.shared.host)
         host.setRepositoryNotFound(notFound: true)
@@ -193,7 +193,7 @@ final class SyncModelTests: XCTestCase {
     }
 
     func testABackgroundCheckLeavesAFailedSendOnThePill() async throws {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let sync = try syncModel(fixture)
         SimRemoteHandle.shared.setRefusesPushes(true)
         defer { SimRemoteHandle.shared.setRefusesPushes(false) }

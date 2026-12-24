@@ -52,7 +52,7 @@ final class GitHubAccessTests: XCTestCase {
     }
 
     func testWhatTheBackgroundLeftNeverAsksForTheKeyByItself() async throws {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let session = fixture.model.storeSession
         let host = try XCTUnwrap(SimRemoteHandle.shared.host)
         let github = try SimGitHub.start(remote: host, repository: "mira/password-store")
