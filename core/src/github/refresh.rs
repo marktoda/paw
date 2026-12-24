@@ -182,7 +182,7 @@ impl GitHubAccount {
         let transfer = |repo: &git2::Repository| {
             self.with_token(http, |token: Secret| {
                 let progress = progress.as_mut().map(|p| &mut **p as crate::sync::TransferCallback<'_>);
-                let remote = HttpsRemote::new(http.clone(), &link.full_name, token, self.download_limit());
+                let remote = HttpsRemote::new(http.clone(), &link.full_name, token);
                 remote.with_remote(repo, |r| crate::sync::fetch_connected(r, progress))
             })
         };

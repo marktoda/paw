@@ -48,8 +48,6 @@ pub struct GitHubAccount {
     clock: Arc<dyn PollClock>,
     /// The last list shown, which `select_repository` picks from.
     listed: Mutex<Vec<GitHubRepository>>,
-    #[cfg(feature = "sim")]
-    download_limit: Mutex<Option<u64>>,
 }
 
 impl GitHubAccount {
@@ -70,25 +68,11 @@ impl GitHubAccount {
             store: StoreDirs::new(state_dir),
             clock,
             listed: Mutex::new(Vec::new()),
-            #[cfg(feature = "sim")]
-            download_limit: Mutex::new(None),
         }
     }
 
     pub fn endpoints(&self) -> &Endpoints {
         &self.endpoints
-    }
-
-    #[cfg(feature = "sim")]
-    pub fn set_download_limit(&self, bytes: u64) {
-        *self.download_limit.lock().unwrap_or_else(|p| p.into_inner()) = Some(bytes);
-    }
-
-    pub(crate) fn download_limit(&self) -> Option<u64> {
-        #[cfg(feature = "sim")]
-        return *self.download_limit.lock().unwrap_or_else(|p| p.into_inner());
-        #[cfg(not(feature = "sim"))]
-        None
     }
 
     /// Runs `call` with an access token; if GitHub refuses it
