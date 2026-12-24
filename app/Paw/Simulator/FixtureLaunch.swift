@@ -8,27 +8,16 @@ import SwiftUI
 /// simulated clock that the settings sheet can move on, and that moves on
 /// by `-pawSimAwayMs` each time paw comes back from the background.
 /// Simulator only.
-/// `-pawAppearance dark|light` picks the theme. The store can be written
-/// (`FixtureSession`, `-pawSimRecipients changed|missing`).
+/// `-pawAppearance dark|light` picks the theme. `-pawSimRecipients
+/// changed|missing` changes who can open `work/` (`FixtureSession`).
 enum FixtureLaunch {
     static var isRequested: Bool {
         LaunchArgument.fixture.bool
     }
 
-    /// Opens the fixture store, set up so it can be written; the plain
-    /// files, read-only, if that fails (Home then says why).
     @MainActor
     static func makeModel() throws -> AppModel {
-        do {
-            let fixture = try FixtureSession(on: LaunchedHardware.app, writable: true, keyLog: true)
-            return AppModel(session: fixture.session)
-        } catch {
-            let fixture = try FixtureSession(on: LaunchedHardware.app, writable: false, keyLog: true)
-            let model = AppModel(session: fixture.session)
-            model.notice = Notice(
-                problem: "Adding passwords isn't available in this test store.", nextStep: describe(error))
-            return model
-        }
+        AppModel(session: try FixtureSession(on: LaunchedHardware.app, keyLog: true).session)
     }
 }
 

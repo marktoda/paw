@@ -8,8 +8,8 @@ import XCTest
 @MainActor
 final class EntryFormStoreTests: XCTestCase {
     func testTypingReadsNothingFromTheStoreAndATypedFolderIsReadOnce() async throws {
-        let fixture = try Fixture(writable: true)
-        let edits = try XCTUnwrap(fixture.model.storeSession.edits)
+        let fixture = try Fixture()
+        let edits = fixture.model.storeSession.edits
         let writer = CountingWriter(edits.writer)
         let folders = edits.allFolders
         let form = EntryFormModel(adding: "", writer: writer, folders: folders, live: fixture.model.storeSession.live)
@@ -43,8 +43,8 @@ final class EntryFormStoreTests: XCTestCase {
     }
 
     func testSaveWaitsForANewFolderAndKeepsItsAnswerWhenTheStoreIsReadAgain() async throws {
-        let fixture = try Fixture(writable: true)
-        let edits = try XCTUnwrap(fixture.model.storeSession.edits)
+        let fixture = try Fixture()
+        let edits = fixture.model.storeSession.edits
         let form = edits.addForm(folder: "web")
         form.binding(\.name, field: .name).wrappedValue = "new.example"
         form.binding(\.password, field: .password).wrappedValue = "Typed-pass-42"

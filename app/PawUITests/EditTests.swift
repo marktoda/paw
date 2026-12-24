@@ -9,7 +9,6 @@ final class EditTests: PawUITestCase {
 
     private func launch(appearance: String = "light", extra: [String] = []) {
         launchFixture(appearance: appearance, extra: extra)
-        expectAbsent("warning-row", "The fixture store should be writable")
     }
 
     /// Save is dimmed and does nothing: the sheet stays and nothing is saved.

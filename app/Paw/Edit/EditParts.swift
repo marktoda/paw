@@ -263,27 +263,25 @@ struct ActionToast: View {
 private struct EditingModifier: ViewModifier {
     let model: AppModel
 
-    private var edits: StoreEdits? {
+    private var edits: StoreEdits {
         model.storeSession.edits
     }
 
     private var formBinding: Binding<EntryFormPurpose?> {
         Binding(
-            get: { edits?.form },
+            get: { edits.form },
             set: { purpose in
-                if purpose == nil { edits?.formClosed() }
+                if purpose == nil { edits.formClosed() }
             })
     }
 
     func body(content: Content) -> some View {
         content
             .pawSheet(item: formBinding) { purpose in
-                if let edits {
-                    EntryFormSheet(model: model, edits: edits, purpose: purpose)
-                }
+                EntryFormSheet(model: model, edits: edits, purpose: purpose)
             }
             .overlay(alignment: .bottom) {
-                if let edits, let offer = edits.undoOffer {
+                if let offer = edits.undoOffer {
                     ActionToast(message: offer.message, actionTitle: "Undo") {
                         edits.undo(offer)
                     }
@@ -299,7 +297,7 @@ private struct EditingModifier: ViewModifier {
                     }
                 }
             }
-            .animation(.easeOut(duration: 0.2), value: edits?.undoOffer)
+            .animation(.easeOut(duration: 0.2), value: edits.undoOffer)
     }
 }
 
@@ -312,11 +310,11 @@ extension View {
     func addEntryButton(_ model: AppModel, folder: String) -> some View {
         toolbar {
             // In the split view the sidebar's Add is the one Add.
-            if let edits = model.storeSession.edits, !model.usesSplitView {
+            if !model.usesSplitView {
                 ToolbarSpacer(.flexible, placement: .bottomBar)
                 ToolbarItem(placement: .bottomBar) {
                     Button {
-                        edits.startAdd(folder: folder)
+                        model.storeSession.edits.startAdd(folder: folder)
                     } label: {
                         Label("Add a password", systemImage: PawSymbol.add)
                     }

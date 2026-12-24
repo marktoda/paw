@@ -133,7 +133,7 @@ struct KeyDiagnosticsView: View {
             deviceModel: Device.model,
             lastSync: model.storeSession.syncing?.pillState.lastSync,
             lastCheckedMs: model.storeSession.syncing?.lastChecked.map { Int64($0.timeIntervalSince1970 * 1000) })
-        let stateDir = model.storeSession.stateDir
+        let stateDir = model.storeSession.live.stateDir
         let port = model.storeSession.keyPort
         let github = model.storeSession.gitHub?.core
         let copies = model.copies.cache

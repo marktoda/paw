@@ -28,8 +28,8 @@ struct HomeScreen: View {
             }
         }
         .environment(\.defaultMinListRowHeight, PawMetrics.tapMin)
-        .pawBottomSearch(text: $query, prompt: searchPrompt, addDisabled: model.storeSession.edits == nil) {
-            model.storeSession.edits?.startAdd(folder: "")
+        .pawBottomSearch(text: $query, prompt: searchPrompt) {
+            model.storeSession.edits.startAdd(folder: "")
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -44,11 +44,10 @@ struct HomeScreen: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        model.storeSession.edits?.startAdd(folder: model.splitFolder)
+                        model.storeSession.edits.startAdd(folder: model.splitFolder)
                     } label: {
                         Label("Add a password", systemImage: PawSymbol.add)
                     }
-                    .disabled(model.storeSession.edits == nil)
                     .accessibilityIdentifier("add-button")
                 }
                 ToolbarItem(placement: .topBarTrailing) {

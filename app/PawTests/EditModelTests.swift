@@ -2,12 +2,12 @@ import XCTest
 @testable import Paw
 
 /// Adding and the unpushed queue, on the model and the form's model, on
-/// the writable fixture store. None of it needs the key.
+/// the fixture store. None of it needs the key.
 @MainActor
 final class EditModelTests: XCTestCase {
     func testTheCoreSaysWhatIsWrongWithANameAndSaveWaits() async throws {
-        let fixture = try Fixture(writable: true)
-        let edits = try XCTUnwrap(fixture.model.storeSession.edits)
+        let fixture = try Fixture()
+        let edits = fixture.model.storeSession.edits
         let form = edits.addForm(folder: "")
 
         form.changed()
@@ -33,8 +33,8 @@ final class EditModelTests: XCTestCase {
     }
 
     func testTheStrengthFollowsTheLength() throws {
-        let fixture = try Fixture(writable: true)
-        let edits = try XCTUnwrap(fixture.model.storeSession.edits)
+        let fixture = try Fixture()
+        let edits = fixture.model.storeSession.edits
         let form = EntryFormModel(adding: "", writer: edits.writer, folders: [], live: fixture.model.storeSession.live)
         XCTAssertEqual(form.strengthWords, "Very strong")
         form.policy.length = 8
@@ -49,7 +49,7 @@ final class EditModelTests: XCTestCase {
     }
 
     func testSavingANewEntryQueuesItAndKeepsAFaceIdCopy() async throws {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let model = fixture.model
         try await fixture.add("shop.example", folder: "web")
         XCTAssertEqual(model.toast?.text, "Saved. Not sent yet.")
@@ -61,11 +61,11 @@ final class EditModelTests: XCTestCase {
     }
 
     func testDiscardingOneChangeTakesBackOnlyThatChange() async throws {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let model = fixture.model
         try await fixture.add("keep.example", folder: "web")
         try await fixture.add("drop.example", folder: "web")
-        let edits = try XCTUnwrap(model.storeSession.edits)
+        let edits = model.storeSession.edits
         let queue = try XCTUnwrap(edits.queue)
         XCTAssertEqual(queue.bannerTitle, "2 changes not sent")
         let change = try XCTUnwrap(queue.unpushed.first { $0.entry == "web/keep.example" })

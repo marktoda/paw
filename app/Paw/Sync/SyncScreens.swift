@@ -5,7 +5,8 @@ struct SyncRouteScreen: View {
     let route: SyncRoute
 
     var body: some View {
-        if let edits = model.storeSession.edits, let syncing = model.storeSession.syncing {
+        // Every way here is from a sync model.
+        if let syncing = model.storeSession.syncing {
             switch route {
             case .heldBack:
                 HeldBackScreen(model: model, syncing: syncing)
@@ -14,14 +15,10 @@ struct SyncRouteScreen: View {
             case .replaced:
                 ReplacedScreen(model: model, syncing: syncing)
             case .review(let folder):
-                RecipientsReviewScreen(edits: edits, folder: folder) {
+                RecipientsReviewScreen(edits: model.storeSession.edits, folder: folder) {
                     model.leave(.sync(.review(folder: folder)))
                 }
             }
-        } else {
-            EmptyState(
-                symbol: PawSymbol.synced, title: "Nothing to sync",
-                message: "This store has no address to sync with.")
         }
     }
 }

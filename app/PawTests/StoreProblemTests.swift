@@ -6,9 +6,9 @@ import XCTest
 @MainActor
 final class StoreProblemTests: XCTestCase {
     func testAQueueThatCantBeReadMayLoseChanges() throws {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let session = fixture.model.storeSession
-        let stateDir = URL(fileURLWithPath: try XCTUnwrap(session.stateDir), isDirectory: true)
+        let stateDir = URL(fileURLWithPath: session.live.stateDir, isDirectory: true)
         let repo = URL(fileURLWithPath: session.live.repoDir, isDirectory: true)
         let nothingLost = removeStoreWarning(unpushed: 0)
 

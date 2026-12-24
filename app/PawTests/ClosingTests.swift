@@ -53,9 +53,9 @@ final class ClosingTests: XCTestCase {
     }
 
     func testARenamedEntryStaysOpenUntilItsFaceIdTimeEnds() async throws {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let model = fixture.model
-        let edits = try XCTUnwrap(model.storeSession.edits)
+        let edits = model.storeSession.edits
         let opened = await fixture.open("web/github.com")
         let id = try XCTUnwrap(opened)
 
@@ -79,9 +79,9 @@ final class ClosingTests: XCTestCase {
 
     /// A save after the entry closed under the form opens it again.
     func testASaveOpensAnEntryClosedUnderItsForm() async throws {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let model = fixture.model
-        let edits = try XCTUnwrap(model.storeSession.edits)
+        let edits = model.storeSession.edits
         let opened = await fixture.open("web/github.com")
         let id = try XCTUnwrap(opened)
         let form = try edits.editForm(try XCTUnwrap(model.session(id)), focusName: false)

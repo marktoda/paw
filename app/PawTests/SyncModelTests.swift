@@ -2,7 +2,7 @@ import XCTest
 @testable import Paw
 
 /// Sending and checking with the key, on the sync model, against the
-/// core's simulated git host that the writable fixture store syncs with.
+/// core's simulated git host that the fixture store syncs with.
 @MainActor
 final class SyncModelTests: XCTestCase {
     private func syncModel(_ fixture: Fixture, file: StaticString = #filePath, line: UInt = #line) throws -> SyncModel {
@@ -26,7 +26,7 @@ final class SyncModelTests: XCTestCase {
     }
 
     func testThePillBeforeAnyCheckAndWithAChangeWaiting() async throws {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let sync = try syncModel(fixture)
         XCTAssertEqual(sync.pillState, .needsKey)
         XCTAssertFalse(sync.canSend)
@@ -41,7 +41,7 @@ final class SyncModelTests: XCTestCase {
     }
 
     func testThePillGoesStraightToTheKeyBeforeTheFirstCheck() throws {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let sync = try syncModel(fixture)
         sync.pillTapped()
         guard case .key(.refresh)? = sync.sheet?.mode else {
@@ -55,7 +55,7 @@ final class SyncModelTests: XCTestCase {
     }
 
     func testTryAgainAsksForTheKeyAndOpenSettingsAndACancelDoNot() throws {
-        let sync = try syncModel(try Fixture(writable: true))
+        let sync = try syncModel(try Fixture())
         let offline = SyncFailure(
             SyncError.Fault(fault: .remote(failure: .unreachable(host: "github.com", detail: "timed out"))),
             during: .send, unpushed: 1, host: "github.com")
@@ -69,7 +69,7 @@ final class SyncModelTests: XCTestCase {
     }
 
     func testSendingAsksForThePinOnceEmptiesTheQueueAndASecondSendAsksForNoPin() async throws {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let model = fixture.model
         let sync = try syncModel(fixture)
         try await fixture.add("sent.example", folder: "web")
@@ -99,7 +99,7 @@ final class SyncModelTests: XCTestCase {
     }
 
     func testCancellingASendLeavesTheQueueIntact() async throws {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let model = fixture.model
         let sync = try syncModel(fixture)
         try await fixture.add("cancel.example", folder: "web")
@@ -114,7 +114,7 @@ final class SyncModelTests: XCTestCase {
     }
 
     func testRefusedPushesAreWordedAndTheChangesStayQueued() async throws {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let model = fixture.model
         let sync = try syncModel(fixture)
         SimRemoteHandle.shared.setRefusesPushes(true)
@@ -134,7 +134,7 @@ final class SyncModelTests: XCTestCase {
     }
 
     func testCheckingNamesWhatAnotherComputerAdded() async throws {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let model = fixture.model
         let sync = try syncModel(fixture)
         _ = try SimRemoteHandle.shared.apply(.add)

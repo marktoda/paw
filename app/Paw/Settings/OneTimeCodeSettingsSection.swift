@@ -15,21 +15,20 @@ struct OneTimeCodeSettingsSection: View {
     @State private var problem: String?
 
     var body: some View {
-        if let autoFill = model.storeSession.autoFill {
-            Section {
-                Toggle(isOn: binding(autoFill)) {
-                    Text("Suggest one-time codes")
-                        .foregroundStyle(PawColor.label)
-                }
-                .accessibilityIdentifier("settings-one-time-codes")
-                if let problem = problem ?? autoFill.codesProblem {
-                    ErrorRow(kind: .error, problem: "Code suggestions weren't changed", nextStep: problem)
-                }
-            } footer: {
-                Text("Keeps a list of which passwords have a code.")
-                    .font(PawFont.footnote)
-                    .foregroundStyle(PawColor.labelSecondary)
+        let autoFill = model.storeSession.autoFill
+        Section {
+            Toggle(isOn: binding(autoFill)) {
+                Text("Suggest one-time codes")
+                    .foregroundStyle(PawColor.label)
             }
+            .accessibilityIdentifier("settings-one-time-codes")
+            if let problem = problem ?? autoFill.codesProblem {
+                ErrorRow(kind: .error, problem: "Code suggestions weren't changed", nextStep: problem)
+            }
+        } footer: {
+            Text("Keeps a list of which passwords have a code.")
+                .font(PawFont.footnote)
+                .foregroundStyle(PawColor.labelSecondary)
         }
     }
 

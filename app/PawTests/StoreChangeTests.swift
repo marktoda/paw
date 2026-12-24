@@ -7,7 +7,7 @@ import XCTest
 @MainActor
 final class StoreChangeTests: XCTestCase {
     func testAWriteReachesTheQueueSyncAndTheListsWithNoReload() async throws {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let model = fixture.model
         let sync = try XCTUnwrap(model.storeSession.syncing, "The fixture store should sync")
         let queue = sync.queue
@@ -30,9 +30,9 @@ final class StoreChangeTests: XCTestCase {
     }
 
     func testTheOpenFormHearsAStoreChange() async throws {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let model = fixture.model
-        let edits = try XCTUnwrap(model.storeSession.edits)
+        let edits = model.storeSession.edits
         let form = edits.addForm(folder: "web")
         form.binding(\.name, field: .name).wrappedValue = "late.example"
         XCTAssertNil(form.problem(for: .name))
@@ -42,7 +42,7 @@ final class StoreChangeTests: XCTestCase {
     }
 
     func testTheRemoveWarningCountsTheChangesAsTheyAreNow() async throws {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let section = RemoveStoreSection(model: fixture.model)
         XCTAssertFalse(section.warning.contains("will be lost"), section.warning)
         try await fixture.add("one.example", folder: "web")
@@ -52,7 +52,7 @@ final class StoreChangeTests: XCTestCase {
     }
 
     func testAutoFillSuggestionsFollowOpensAndChanges() async throws {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let model = fixture.model
 
         let stateDir = FileManager.default.temporaryDirectory
@@ -85,9 +85,9 @@ final class StoreChangeTests: XCTestCase {
     /// The suggestions a background check publishes are made as the open
     /// store's are, from that store's own state folder.
     func testAPublishUsesTheStoresOwnStateFolder() async throws {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let model = fixture.model
-        let stateDir = try XCTUnwrap(model.storeSession.stateDir)
+        let stateDir = model.storeSession.live.stateDir
         let codes = OneTimeCodeEntries.open(stateDir: stateDir)
         try codes.setEnabled(enabled: true)
         _ = try codes.note(entry: "web/github.com", hasCode: true)
@@ -107,9 +107,9 @@ final class StoreChangeTests: XCTestCase {
     /// Undo on the delete toast takes back the change the delete made, as
     /// the core returned it.
     func testUndoTakesBackTheDeletesOwnChange() async throws {
-        let fixture = try Fixture(writable: true)
+        let fixture = try Fixture()
         let model = fixture.model
-        let edits = try XCTUnwrap(model.storeSession.edits)
+        let edits = model.storeSession.edits
         let queue = try XCTUnwrap(edits.queue)
         let opened = await fixture.open("web/github.com")
         let id = try XCTUnwrap(opened)
