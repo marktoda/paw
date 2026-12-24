@@ -210,11 +210,12 @@ impl WriteStore {
         super::scopes::recipient_scopes(&reading, &self.keyring()?)
     }
 
-    pub fn accept_recipients(&self, folder: &str) -> Result<(), WriteError> {
+    /// See [`Keyring::accept_recipients`].
+    pub fn accept_recipients(&self, folder: &str, shown: &[String]) -> Result<(), WriteError> {
         // Each keyring change reads, changes and writes the whole file: one
         // critical section, or two changes at once would lose one.
         let held = self.exclusive()?;
-        self.keyring()?.accept_recipients(&held, folder)
+        self.keyring()?.accept_recipients(&held, folder, shown)
     }
 
     /// Saves `draft`: encrypts to every recipient of its folder and commits.
@@ -384,8 +385,10 @@ impl StoreWriter {
     }
 
     /// After "Who can open … changed": accepts the folder's current
-    /// `.gpg-id`.
-    pub fn accept_recipients(&self, folder: String) -> Result<(), WriteError> {
-        self.store.accept_recipients(&folder)
+    /// `.gpg-id`, whose key lines the person was `shown`. If it has others by
+    /// now, nothing is accepted and this fails with `RecipientsChanged`: show
+    /// the new list.
+    pub fn accept_recipients(&self, folder: String, shown: Vec<String>) -> Result<(), WriteError> {
+        self.store.accept_recipients(&folder, &shown)
     }
 }

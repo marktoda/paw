@@ -46,7 +46,8 @@ pub enum WriteError {
     MissingRecipients { gpg_id: String, missing: Vec<String> },
     /// Who can open entries here differs from what was accepted: the
     /// governing `.gpg-id` is another file or has other lines. The person
-    /// has to accept it first.
+    /// has to accept it first. Accepting fails with it too, if the lines are
+    /// no longer the ones shown (`before`).
     #[error("who can open these passwords changed ({gpg_id}); review it before saving here")]
     RecipientsChanged { gpg_id: String, before: Vec<String>, after: Vec<String> },
     /// Setup has not recorded who can open this store yet.

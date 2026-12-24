@@ -24,7 +24,7 @@ use paw_core::lock::StoreDirs;
 use paw_core::write::{Draft, Keyring, WriteStore, held_back};
 use pgp::types::KeyDetails;
 use key_common::{PIN, decrypt, decrypt_text, signer};
-use support::{GitServer, git, move_entry};
+use support::{GitServer, accept_recipients, git, move_entry};
 
 fn card() -> Arc<SimulatedKey> {
     SimulatedKey::new(PIN.into(), false, 50)
@@ -238,7 +238,7 @@ fn a_waiting_change_is_not_pushed_after_its_recipients_changed() {
     assert_eq!(held[0].list, held_back::HeldBackList::NotAccepted);
 
     // Accepting the new recipients does not make the old ciphertext right.
-    Keyring::open(&w.store()).unwrap().accept_recipients(&w.store().exclusive().unwrap(), "Work").unwrap();
+    accept_recipients(&w.store(), "Work").unwrap();
     let held = held_back::held_back(&w.store()).unwrap();
     assert!(held.len() == 1 && held[0].list == held_back::HeldBackList::Accepted, "{held:?}");
     assert_eq!(send().state, SyncState::Waiting { unpushed: 1 });
@@ -316,7 +316,7 @@ fn held_back_changes_are_encrypted_again_once_the_new_recipients_are_accepted_an
     assert!(opened.borrow().is_empty());
     assert_eq!(head(&w.repo()), tip);
 
-    Keyring::open(&w.store()).unwrap().accept_recipients(&w.store().exclusive().unwrap(), "Work").unwrap();
+    accept_recipients(&w.store(), "Work").unwrap();
     let report = reencrypt(&w, &opened).unwrap();
 
     assert_eq!((report.reencrypted, left(&report)), (2, vec![]));
@@ -352,7 +352,7 @@ fn a_held_back_change_that_cannot_be_opened_is_left_as_it_was() {
     let w = world();
     w.write().save(&new_entry("Work", "new", "new-pw")).unwrap();
     add_a_recipient(&w);
-    Keyring::open(&w.store()).unwrap().accept_recipients(&w.store().exclusive().unwrap(), "Work").unwrap();
+    accept_recipients(&w.store(), "Work").unwrap();
     let tip = head(&w.repo());
 
     let mut open = |_: &held_back::HeldBack, _: &[u8]| Err(held_back::OpenFailure::from(KeyError::TouchTimeout));
@@ -368,7 +368,7 @@ fn a_held_back_change_the_key_cannot_open_is_left_with_why_and_the_run_goes_on()
     let w = world();
     w.write().save(&new_entry("Work", "new", "new-pw")).unwrap();
     add_a_recipient(&w);
-    Keyring::open(&w.store()).unwrap().accept_recipients(&w.store().exclusive().unwrap(), "Work").unwrap();
+    accept_recipients(&w.store(), "Work").unwrap();
     let tip = head(&w.repo());
 
     for (error, reason) in [
@@ -410,7 +410,7 @@ fn personal_gets_two_keys_then_reencrypt(w: &World, expected: u32) {
     let other_fpr = hex(paw_core::sim::fixture::other_key().unwrap().fingerprint().as_bytes());
     w.desktop_push(&[("Personal/.gpg-id", format!("{card_fpr}\n{other_fpr}\n").into_bytes())], "Personal.");
     w.pull();
-    Keyring::open(&w.store()).unwrap().accept_recipients(&w.store().exclusive().unwrap(), "Personal").unwrap();
+    accept_recipients(&w.store(), "Personal").unwrap();
     let opened = std::cell::RefCell::new(Vec::new());
     let before = queued(w);
 
@@ -460,7 +460,7 @@ fn a_rename_chain_through_another_scope_is_re_encrypted_only_there() {
     let other_fpr = hex(paw_core::sim::fixture::other_key().unwrap().fingerprint().as_bytes());
     w.desktop_push(&[("Personal/.gpg-id", format!("{card_fpr}\n{other_fpr}\n").into_bytes())], "Personal.");
     w.pull();
-    Keyring::open(&w.store()).unwrap().accept_recipients(&w.store().exclusive().unwrap(), "Personal").unwrap();
+    accept_recipients(&w.store(), "Personal").unwrap();
     let opened = std::cell::RefCell::new(Vec::new());
     let report = reencrypt(&w, &opened).unwrap();
 
@@ -518,7 +518,7 @@ fn a_move_re_encrypted_for_its_new_scope_keeps_that_ciphertext_when_the_old_scop
     let shared = git(&w.repo(), &["rev-parse", "HEAD:Shared/a.gpg"]);
     // The desktop adds the other key to the whole store.
     add_a_recipient(&w);
-    Keyring::open(&w.store()).unwrap().accept_recipients(&w.store().exclusive().unwrap(), "Work").unwrap();
+    accept_recipients(&w.store(), "Work").unwrap();
 
     let opened = std::cell::RefCell::new(Vec::new());
     let report = reencrypt(&w, &opened).unwrap();

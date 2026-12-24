@@ -106,8 +106,12 @@ final class StoreEdits {
         return true
     }
 
-    func acceptRecipients(folder: String) throws {
-        try BackgroundTime.run("Accept list") { try writer.acceptRecipients(folder: folder) }
+    /// `shown`: the key lines the person was shown. Refused if the folder
+    /// has others by now.
+    func acceptRecipients(folder: String, shown: [RecipientLine]) throws {
+        try BackgroundTime.run("Accept list") {
+            try writer.acceptRecipients(folder: folder, shown: shown.map(\.line))
+        }
         live.announce(.recipientsAccepted(folder: folder))
     }
 

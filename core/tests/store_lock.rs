@@ -848,7 +848,8 @@ fn every_mutating_entry_point_returns_even_when_its_thread_holds_the_lock() {
             note("known_hosts.forget", paw_core::sync::hosts::KnownHosts::forget(&repo.exclusive().unwrap(), &paw_core::sync::address::StoreAddress::parse("git@elsewhere.example:store.git").unwrap().address).map_err(|e| text(&e)));
 
             let ffi_writer = paw_core::write::StoreWriter::open(w.state().to_string_lossy().into_owned());
-            note("accept_recipients", ffi_writer.accept_recipients(String::new()).map_err(|e| text(&e)));
+            let shown = std::fs::read_to_string(repo.repo_dir().join(".gpg-id")).unwrap().lines().map(str::to_owned).collect();
+            note("accept_recipients", ffi_writer.accept_recipients(String::new(), shown).map_err(|e| text(&e)));
             note("pin_as_card", w.key.clone().pin_as_card(w.state().to_string_lossy().into_owned()).map(drop).map_err(|e| text(&e)));
             let sync_api = StoreSync::open(w.state().to_string_lossy().into_owned()).unwrap();
             note("store_sync.discard_all", sync_api.discard_all().map_err(|e| text(&e)));

@@ -26,7 +26,7 @@ use paw_core::write::held_back::{self, LeftHeldBack, LeftReason, ReencryptReport
 use paw_core::sync::{ChangeKind, Connection};
 use paw_core::lock::StoreDirs;
 use paw_core::write::{Draft, Keyring, WriteStore};
-use support::{GitServer, git, move_entry};
+use support::{GitServer, accept_recipients, git, move_entry};
 
 /// A fingerprint no key paw has is for.
 const UNKNOWN: &str = "0123456789ABCDEF0123456789ABCDEF01234567";
@@ -86,7 +86,7 @@ impl World {
         self.desktop_push(&[(&format!("{folder}/.gpg-id"), text.into_bytes())], "New list.");
         self.pull();
         if accept {
-            Keyring::open(&self.store()).unwrap().accept_recipients(&self.store().exclusive().unwrap(), folder).unwrap();
+            accept_recipients(&self.store(), folder).unwrap();
         }
     }
 
