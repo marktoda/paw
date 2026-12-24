@@ -498,13 +498,7 @@ fn replaced_remote_history_is_not_integrated_until_the_person_decides() {
 
     let outcome = steps::integrate(&w.store).unwrap();
 
-    match outcome {
-        Integration::RemoteReplaced(replaced) => {
-            assert_eq!(replaced.remote, new_tip);
-            assert_eq!(replaced.unpushed, 1);
-        }
-        other => panic!("expected RemoteReplaced, got {other:?}"),
-    }
+    assert_eq!(outcome, Integration::RemoteReplaced);
     assert_eq!(snapshot(phone(&w)), before);
 
     // "Use the server's store and keep my changes."
@@ -525,7 +519,7 @@ fn replaced_remote_history_can_be_taken_without_the_local_changes() {
     desktop_git(&w, &["reset", "--quiet", "--hard", "HEAD~1"]);
     desktop_git(&w, &["push", "--quiet", "--force", "origin", "HEAD:refs/heads/main"]);
     let new_tip = w.server.tip();
-    assert!(matches!(pull(&w).unwrap(), Integration::RemoteReplaced(_)));
+    assert_eq!(pull(&w).unwrap(), Integration::RemoteReplaced);
 
     sync::accept_replaced_remote(&w.store, false).unwrap();
 
@@ -542,23 +536,23 @@ fn a_replaced_history_is_still_known_after_a_relaunch_until_it_is_taken_or_put_b
     std::fs::write(w.state.path().join(paw_core::files::layout::REMOTE), address).unwrap();
     let relaunched = || StoreSync::open(w.state.path().to_string_lossy().into_owned()).unwrap();
     phone_write(&w, "web/mine.gpg", "mine");
-    assert_eq!(relaunched().replaced_remote().unwrap(), None);
+    assert!(!relaunched().remote_replaced().unwrap());
 
     let old_tip = w.server.tip();
     desktop_git(&w, &["reset", "--quiet", "--hard", "HEAD~1"]);
     desktop_git(&w, &["push", "--quiet", "--force", "origin", "HEAD:refs/heads/main"]);
-    let Integration::RemoteReplaced(found) = pull(&w).unwrap() else { panic!("the history was replaced") };
-    assert_eq!(relaunched().replaced_remote().unwrap(), Some(found.clone()));
+    assert_eq!(pull(&w).unwrap(), Integration::RemoteReplaced);
+    assert!(relaunched().remote_replaced().unwrap());
 
     desktop_git(&w, &["push", "--quiet", "origin", &format!("{old_tip}:refs/heads/main")]);
     integrated(&w);
-    assert_eq!(relaunched().replaced_remote().unwrap(), None);
+    assert!(!relaunched().remote_replaced().unwrap());
 
     desktop_git(&w, &["push", "--quiet", "--force", "origin", "HEAD:refs/heads/main"]);
     pull(&w).unwrap();
-    assert_eq!(relaunched().replaced_remote().unwrap(), Some(found));
+    assert!(relaunched().remote_replaced().unwrap());
     relaunched().accept_replaced_remote(true).unwrap();
-    assert_eq!(relaunched().replaced_remote().unwrap(), None);
+    assert!(!relaunched().remote_replaced().unwrap());
 }
 
 #[test]
@@ -571,10 +565,7 @@ fn a_replaced_remote_can_be_taken_over_a_commit_paw_did_not_make() {
     desktop_git(&w, &["push", "--quiet", "--force", "origin", "HEAD:refs/heads/main"]);
     let new_tip = w.server.tip();
 
-    match pull(&w).unwrap() {
-        Integration::RemoteReplaced(replaced) => assert_eq!(replaced.unpushed, 1),
-        other => panic!("expected RemoteReplaced, got {other:?}"),
-    }
+    assert_eq!(pull(&w).unwrap(), Integration::RemoteReplaced);
 
     sync::accept_replaced_remote(&w.store, false).unwrap();
     assert_eq!(head(&w), new_tip);
@@ -687,7 +678,7 @@ fn a_sync_onto_replaced_history_stops_before_pushing() {
 
     let report = steps::sync(&w.server.remote(), &signer(&w.card), &w.store, true).unwrap();
 
-    assert!(matches!(report.state, SyncState::RemoteReplaced { .. }), "{report:?}");
+    assert!(matches!(report.state, SyncState::RemoteReplaced), "{report:?}");
     assert_eq!(w.server.tip(), remote);
 }
 

@@ -5,7 +5,7 @@
 //! fetches, integrates and pushes once more, still on the same connection.
 //! A refresh only fetches and integrates.
 
-use super::integrate::{self, IntegrateReport, Integration, Replaced};
+use super::integrate::{self, IntegrateReport, Integration};
 use super::transport::{ConnectError, Connection, Remote};
 use super::{OpenStore, PushError, SyncError, TransferCallback, fetch_branches, push_tip};
 use crate::remote::RemoteFailure;
@@ -21,7 +21,7 @@ pub enum SyncState {
     Waiting { unpushed: u32 },
     /// The remote's history was replaced. Nothing here was changed; ask the
     /// person, then call `accept_replaced_remote`.
-    RemoteReplaced { replaced: Replaced },
+    RemoteReplaced,
 }
 
 impl SyncState {
@@ -59,8 +59,8 @@ impl SyncReport {
                 self.state = SyncState::waiting(waiting);
                 Ok(Some(waiting))
             }
-            Integration::RemoteReplaced(replaced) => {
-                self.state = SyncState::RemoteReplaced { replaced };
+            Integration::RemoteReplaced => {
+                self.state = SyncState::RemoteReplaced;
                 Ok(None)
             }
         }

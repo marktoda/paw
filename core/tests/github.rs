@@ -703,7 +703,7 @@ fn a_replaced_history_is_parked_in_the_background_and_reported_as_over_ssh() {
 
     let over_https = w.account.refresh_store().unwrap();
     let over_ssh = ssh_refresh(&w, twin.path()).unwrap();
-    assert!(matches!(over_https.state, SyncState::RemoteReplaced { .. }));
+    assert!(matches!(over_https.state, SyncState::RemoteReplaced));
     assert_eq!(
         std::mem::discriminant(&over_https.state),
         std::mem::discriminant(&over_ssh.state)

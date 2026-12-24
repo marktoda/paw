@@ -502,7 +502,7 @@ private struct SyncStatusSheet: View {
                 }
             }
         }
-        if syncing.replaced != nil {
+        if syncing.replaced {
             Section {
                 ErrorRow(
                     kind: .warning, problem: SyncWords.replaced(host: syncing.host),

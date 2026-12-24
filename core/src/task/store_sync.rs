@@ -20,7 +20,7 @@ use crate::remote::{RefusedPath, RemoteFailure};
 use crate::sync::address::{StoreAddress, saved_address};
 use crate::sync::hosts::{KnownHosts, ServerKeys};
 use crate::sync::queue::{self, QueueItem};
-use crate::sync::{IntegrateReport, Replaced, ServerKey, SyncError, accept_replaced_remote, scan_host_key};
+use crate::sync::{IntegrateReport, ServerKey, SyncError, accept_replaced_remote, scan_host_key};
 use crate::write::held_back::{self, HeldBack, ReencryptCheck};
 
 /// Keeping a set-up store in step with its remote.
@@ -157,11 +157,10 @@ impl StoreSync {
         Ok(crate::sync::refused_remote(&self.store)?)
     }
 
-    /// The replaced history the last fetch found, until it is taken with
-    /// `accept_replaced_remote` or a later fetch finds the old one back;
-    /// `None` if there is none.
-    pub fn replaced_remote(&self) -> Result<Option<Replaced>, SyncError> {
-        crate::sync::replaced_remote(&self.store)
+    /// Whether the last fetch found the history replaced, until it is taken
+    /// with `accept_replaced_remote` or a later fetch finds the old one back.
+    pub fn remote_replaced(&self) -> Result<bool, SyncError> {
+        crate::sync::remote_replaced(&self.store)
     }
 
     /// After `RemoteReplaced`: take the remote's history, keeping or

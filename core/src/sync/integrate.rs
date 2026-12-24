@@ -121,19 +121,12 @@ fn take(list: &mut Vec<String>, entry: &str) -> bool {
     list.len() != before
 }
 
-/// The remote's history no longer contains the tip paw saw last.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct Replaced {
-    pub remote: String,
-    /// Local changes that would be replayed onto the new history.
-    pub unpushed: u32,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Integration {
     Integrated(IntegrateReport),
+    /// The remote's history no longer contains the tip paw saw last.
     /// Nothing was changed; the person has to choose.
-    RemoteReplaced(Replaced),
+    RemoteReplaced,
 }
 
 struct Tips {
@@ -169,14 +162,8 @@ impl Fetched {
     }
 
     /// Whether the remote's history no longer contains `seen`.
-    fn replaced(&self, repo: &Repository, head: Oid) -> Result<Option<Replaced>, SyncError> {
-        if self.seen == self.remote || repo.graph_descendant_of(self.remote, self.seen).map_err(git_err)? {
-            return Ok(None);
-        }
-        // Every local commit is counted, paw's or not: this decision is
-        // also the way out of a history paw would refuse to replay.
-        let unpushed = commits_between(repo, head, &[self.seen])?.len() as u32;
-        Ok(Some(Replaced { remote: self.remote.to_string(), unpushed }))
+    fn replaced(&self, repo: &Repository) -> Result<bool, SyncError> {
+        Ok(self.seen != self.remote && !repo.graph_descendant_of(self.remote, self.seen).map_err(git_err)?)
     }
 }
 
@@ -200,7 +187,7 @@ pub(crate) enum Plan {
     /// The fetched tip holds what paw will not check out.
     Refused(Vec<RefusedPath>),
     /// The remote's history was replaced: the person has to choose.
-    Replaced(Replaced),
+    Replaced,
     Land(Landing),
 }
 
@@ -228,8 +215,10 @@ pub(crate) fn plan(_reading: &Shared, store: &OpenStore) -> Result<Plan, SyncErr
     if !refused.is_empty() {
         return Ok(Plan::Refused(refused));
     }
-    if let Some(replaced) = fetched.replaced(repo, head)? {
-        return Ok(Plan::Replaced(replaced));
+    // Before the local commits are read: taking the new history is also the
+    // way out of ones paw would refuse to replay.
+    if fetched.replaced(repo)? {
+        return Ok(Plan::Replaced);
     }
     let local = fetched.waiting(repo, head)?;
     let remote_is_in_head = head == remote || repo.graph_descendant_of(head, remote).map_err(git_err)?;
@@ -269,17 +258,16 @@ impl Landing {
     }
 }
 
-/// The history last fetched, while it is a replaced one the person has not
+/// Whether the history last fetched is a replaced one the person has not
 /// taken ([`accept_replaced_remote`]). A sync that ended with
 /// [`Integration::RemoteReplaced`] ended because of it.
-pub fn replaced_remote(dirs: &StoreDirs) -> Result<Option<Replaced>, SyncError> {
+pub fn remote_replaced(dirs: &StoreDirs) -> Result<bool, SyncError> {
     let _reading = dirs.shared()?;
     let store = OpenStore::open(dirs)?;
     let repo = &store.repo;
-    let tips = tips(repo)?;
-    match fetched(&tips)? {
-        Some(fetched) => fetched.replaced(repo, tips.head),
-        None => Ok(None),
+    match fetched(&tips(repo)?)? {
+        Some(fetched) => fetched.replaced(repo),
+        None => Ok(false),
     }
 }
 
@@ -296,7 +284,7 @@ pub(crate) fn integrate(held: &Exclusive, store: &OpenStore) -> Result<Integrati
     match plan(held, store)? {
         Plan::NothingFetched => Ok(Integration::Integrated(IntegrateReport::default())),
         Plan::Refused(paths) => Err(guard::Refused(paths).into()),
-        Plan::Replaced(replaced) => Ok(Integration::RemoteReplaced(replaced)),
+        Plan::Replaced => Ok(Integration::RemoteReplaced),
         Plan::Land(landing) => Ok(Integration::Integrated(landing.land(held, store, INTEGRATE)?)),
     }
 }

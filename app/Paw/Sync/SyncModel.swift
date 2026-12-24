@@ -22,7 +22,7 @@ final class SyncModel {
     private(set) var lastChecked: Date?
     private(set) var failure: SyncFailure?
     /// The server's history was replaced, and the person has not taken it.
-    private(set) var replaced: Replaced?
+    private(set) var replaced = false
     private(set) var refused: [RefusedPath] = []
     private(set) var heldBack: [HeldBack] = []
     /// Held-back changes "Re-encrypt" can do now: their folder's new list
@@ -100,7 +100,7 @@ final class SyncModel {
         if let running {
             return .working(workingText(running, unpushed: unpushed))
         }
-        if replaced != nil || !refused.isEmpty {
+        if replaced || !refused.isEmpty {
             return .paused(SyncWords.paused)
         }
         if !heldBack.isEmpty {
@@ -143,7 +143,7 @@ final class SyncModel {
     /// Whether "Send" is offered: never for a change that is held back, and
     /// not while the remote needs looking at first.
     var canSend: Bool {
-        unpushed > 0 && heldBack.isEmpty && replaced == nil && refused.isEmpty
+        unpushed > 0 && heldBack.isEmpty && !replaced && refused.isEmpty
     }
 
     /// Whether "Re-encrypt" is offered: some held-back change can be
@@ -157,7 +157,7 @@ final class SyncModel {
         // "nothing": the core checks them all again before it sends.
         if let found = try? sync.heldBack() { heldBack = found }
         if let found = try? sync.refusedRemote() { refused = found }
-        if case .success(let found) = Result(catching: { try sync.replacedRemote() }) { replaced = found }
+        if let found = try? sync.remoteReplaced() { replaced = found }
         recomputeReencrypt()
     }
 
@@ -443,7 +443,7 @@ final class SyncModel {
     /// changes (replayed onto it) or discarding them. Local work only: no
     /// key, no network.
     func acceptReplaced(keepChanges: Bool) {
-        guard replaced != nil, running == nil, !accepting else { return }
+        guard replaced, running == nil, !accepting else { return }
         accepting = true
         acceptProblem = nil
         let sync = sync

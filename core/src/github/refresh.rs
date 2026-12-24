@@ -218,7 +218,7 @@ impl GitHubAccount {
         }
         let landing = match integrate::plan(&held, &store) {
             Ok(Plan::NothingFetched) => return BackgroundOutcome::UpToDate,
-            Ok(Plan::Refused(_) | Plan::Replaced(_)) => return BackgroundOutcome::NeedsDecision,
+            Ok(Plan::Refused(_) | Plan::Replaced) => return BackgroundOutcome::NeedsDecision,
             Ok(Plan::Land(landing)) if landing.report.needs_a_look() => return BackgroundOutcome::NeedsDecision,
             Ok(Plan::Land(landing)) => landing,
             Err(e) => return failed(e),
