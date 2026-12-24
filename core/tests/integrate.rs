@@ -23,6 +23,7 @@ use paw_core::sync::{
     RecipientsChange, SyncError,
 };
 use paw_core::lock::StoreDirs;
+use paw_core::task::StoreSync;
 use paw_core::write::{Author, WriteStore};
 use key_common::{PIN, signer, sync_failure};
 use support::{GitServer, git, move_entry};
@@ -533,6 +534,32 @@ fn replaced_remote_history_can_be_taken_without_the_local_changes() {
     assert!(!phone(&w).join("web/mine.gpg").exists());
     assert!(!phone(&w).join(".gpg-id").exists());
     clean(&w);
+}
+
+#[test]
+fn a_replaced_history_is_still_known_after_a_relaunch_until_it_is_taken_or_put_back() {
+    let w = world();
+    let address = format!("{}\n", w.server.sim.address());
+    std::fs::write(w.state.path().join(paw_core::files::layout::REMOTE), address).unwrap();
+    let relaunched = || StoreSync::open(w.state.path().to_string_lossy().into_owned()).unwrap();
+    phone_write(&w, "web/mine.gpg", "mine");
+    assert_eq!(relaunched().replaced_remote().unwrap(), None);
+
+    let old_tip = w.server.tip();
+    desktop_git(&w, &["reset", "--quiet", "--hard", "HEAD~1"]);
+    desktop_git(&w, &["push", "--quiet", "--force", "origin", "HEAD:refs/heads/main"]);
+    let Integration::RemoteReplaced(found) = pull(&w).unwrap() else { panic!("the history was replaced") };
+    assert_eq!(relaunched().replaced_remote().unwrap(), Some(found.clone()));
+
+    desktop_git(&w, &["push", "--quiet", "origin", &format!("{old_tip}:refs/heads/main")]);
+    integrated(&w);
+    assert_eq!(relaunched().replaced_remote().unwrap(), None);
+
+    desktop_git(&w, &["push", "--quiet", "--force", "origin", "HEAD:refs/heads/main"]);
+    pull(&w).unwrap();
+    assert_eq!(relaunched().replaced_remote().unwrap(), Some(found));
+    relaunched().accept_replaced_remote(true).unwrap();
+    assert_eq!(relaunched().replaced_remote().unwrap(), None);
 }
 
 #[test]

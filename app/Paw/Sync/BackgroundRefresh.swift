@@ -18,6 +18,14 @@ struct BackgroundRun {
             case .locked, .noStore, .notSignedIn, .notLinked, .upToDate, .broughtIn, .paused, .signedOut: true
             }
         }
+
+        /// It fetched what the server has, whatever it did with it.
+        var reachedServer: Bool {
+            switch self {
+            case .upToDate, .broughtIn, .paused: true
+            case .locked, .noStore, .notSignedIn, .notLinked, .signedOut, .offline, .outOfTime, .busy, .failed: false
+            }
+        }
     }
 
     /// When it ran and how it went, kept until the next run: what the

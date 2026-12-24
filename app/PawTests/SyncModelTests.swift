@@ -172,6 +172,34 @@ final class SyncModelTests: XCTestCase {
         XCTAssertEqual(sync.pillState, .notSent(checked: sync.lastChecked))
     }
 
+    func testAReplacedHistoryStillPausesSyncAfterARelaunch() async throws {
+        let fixture = try Fixture()
+        let sync = try syncModel(fixture)
+        try addToHost("README")
+        sync.check()
+        await passPin(sync)
+        await waitForTheEnd(sync)
+        try await fixture.add("waiting.example", folder: "web")
+        let level = try XCTUnwrap(sync.lastChecked)
+        try replaceHost(fixture, adding: "OTHER")
+        sync.check()
+        await waitFor("the replaced history", timeout: 30) { sync.running == nil && sync.replaced != nil }
+        XCTAssertEqual(sync.lastChecked, level, "The store is not as the server has it")
+
+        let session = fixture.model.storeSession
+        let relaunched = SyncModel(
+            sync: sync.sync, live: session.live, requests: session.requests,
+            keyTasks: session.keyTasks, copies: session.copies, gitHub: nil)
+        XCTAssertEqual(relaunched.pillState, .paused(SyncWords.paused))
+        XCTAssertFalse(relaunched.canSend)
+
+        relaunched.acceptReplaced(keepChanges: true)
+        await waitFor("the new history") { !relaunched.accepting }
+        XCTAssertNil(relaunched.replaced)
+        XCTAssertNil(sync.replaced, "Every model of the store hears of it")
+        XCTAssertTrue(relaunched.canSend)
+    }
+
     func testABackgroundCheckThatGotThroughClearsAnOlderFailedCheck() async throws {
         let fixture = try Fixture()
         let sync = try syncModel(fixture)
@@ -182,14 +210,29 @@ final class SyncModelTests: XCTestCase {
         await waitForTheEnd(sync)
         XCTAssertEqual(sync.failure?.kind, .repositoryGone)
 
-        LastChecked.record(Date(timeIntervalSinceNow: -3_600), repoDir: fixture.model.storeSession.live.repoDir)
+        backgroundCheck(.upToDate, at: Date(timeIntervalSinceNow: -3_600), fixture)
         sync.cameForward()
         XCTAssertEqual(sync.failure?.kind, .repositoryGone, "That check came before the failure")
 
-        LastChecked.record(Date(), repoDir: fixture.model.storeSession.live.repoDir)
+        backgroundCheck(.upToDate, at: Date(), fixture)
         sync.cameForward()
         XCTAssertNil(sync.failure)
         XCTAssertEqual(sync.pillState, .upToDate(checked: try XCTUnwrap(sync.lastChecked)))
+    }
+
+    func testABackgroundCheckThatFoundSomethingToDecideAlsoClearsAnOlderFailedCheck() async throws {
+        let fixture = try Fixture()
+        let sync = try syncModel(fixture)
+        let host = try XCTUnwrap(SimRemoteHandle.shared.host)
+        host.setRepositoryNotFound(notFound: true)
+        sync.check()
+        await passPin(sync)
+        await waitForTheEnd(sync)
+
+        backgroundCheck(.paused, at: Date(), fixture)
+        sync.cameForward()
+        XCTAssertNil(sync.failure)
+        XCTAssertNil(sync.lastChecked, "The store is not as the server has it")
     }
 
     func testABackgroundCheckLeavesAFailedSendOnThePill() async throws {
@@ -202,9 +245,18 @@ final class SyncModelTests: XCTestCase {
         await passPin(sync)
         await waitForTheEnd(sync)
 
-        LastChecked.record(Date(), repoDir: fixture.model.storeSession.live.repoDir)
+        backgroundCheck(.upToDate, at: Date(), fixture)
         sync.cameForward()
         XCTAssertEqual(sync.failure?.kind, .pushRefused)
+    }
+
+    /// What a background check that ended so leaves for the next open.
+    private func backgroundCheck(_ outcome: BackgroundRun.Outcome, at: Date, _ fixture: Fixture) {
+        addTeardownBlock { BackgroundRefresh.forgetLastRun() }
+        if outcome == .upToDate {
+            LastChecked.record(at, repoDir: fixture.model.storeSession.live.repoDir)
+        }
+        BackgroundRefresh.record(BackgroundRun(record: .init(at: at, outcome: outcome), changed: false, needsLook: false))
     }
 
     /// Commits a file named `name` to the git host. Commit times there are

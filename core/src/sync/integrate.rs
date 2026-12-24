@@ -154,12 +154,11 @@ fn tips(repo: &Repository) -> Result<Tips, SyncError> {
     Ok(Tips { branch, seen_ref, head, remote, seen })
 }
 
+#[derive(Clone, Copy)]
 struct Fetched {
     remote: Oid,
     /// The remote's tip paw saw last.
     seen: Oid,
-    /// The remote's history no longer contains `seen`.
-    replaced: bool,
 }
 
 impl Fetched {
@@ -169,9 +168,20 @@ impl Fetched {
     fn waiting<'r>(&self, repo: &'r Repository, head: Oid) -> Result<Vec<PawCommit<'r>>, SyncError> {
         paw_commits(repo, head, &[self.remote, self.seen])
     }
+
+    /// Whether the remote's history no longer contains `seen`.
+    fn replaced(&self, repo: &Repository, head: Oid) -> Result<Option<Replaced>, SyncError> {
+        if self.seen == self.remote || repo.graph_descendant_of(self.remote, self.seen).map_err(git_err)? {
+            return Ok(None);
+        }
+        // Every local commit is counted, paw's or not: this decision is
+        // also the way out of a history paw would refuse to replay.
+        let unpushed = commits_between(repo, head, &[self.seen])?.len() as u32;
+        Ok(Some(Replaced { remote: self.remote.to_string(), unpushed }))
+    }
 }
 
-fn fetched(repo: &Repository, tips: &Tips) -> Result<Option<Fetched>, SyncError> {
+fn fetched(tips: &Tips) -> Result<Option<Fetched>, SyncError> {
     let Some(remote) = tips.remote else {
         return Ok(None);
     };
@@ -180,8 +190,7 @@ fn fetched(repo: &Repository, tips: &Tips) -> Result<Option<Fetched>, SyncError>
     let Some(seen) = tips.seen else {
         return Err(Fault::local("this copy has no record of what it last fetched; start setup again").into());
     };
-    let replaced = seen != remote && !repo.graph_descendant_of(remote, seen).map_err(git_err)?;
-    Ok(Some(Fetched { remote, seen, replaced }))
+    Ok(Some(Fetched { remote, seen }))
 }
 
 /// What integrating `origin/<branch>` into the current branch would do,
@@ -201,20 +210,30 @@ pub(crate) struct Plan {
 pub(crate) fn plan(_reading: &Shared, store: &OpenStore) -> Result<Plan, SyncError> {
     let repo = &store.repo;
     let tips = tips(repo)?;
-    let mut plan = Plan { fetched: fetched(repo, &tips)?, tips, refused: Vec::new(), recipients_changes: Vec::new(), replaced: None };
-    let Some(Fetched { remote, seen, replaced }) = plan.fetched else {
+    let mut plan = Plan { fetched: fetched(&tips)?, tips, refused: Vec::new(), recipients_changes: Vec::new(), replaced: None };
+    let Some(fetched @ Fetched { remote, seen }) = plan.fetched else {
         return Ok(plan);
     };
     plan.refused = guard::check_tree(repo, repo.find_commit(remote).map_err(git_err)?.tree_id()).map_err(git_err)?;
-    if replaced {
-        // Every local commit is counted, paw's or not: this decision is
-        // also the way out of a history paw would refuse to replay.
-        let unpushed = commits_between(repo, plan.tips.head, &[seen])?.len() as u32;
-        plan.replaced = Some(Replaced { remote: remote.to_string(), unpushed });
-    } else {
+    plan.replaced = fetched.replaced(repo, plan.tips.head)?;
+    if plan.replaced.is_none() {
         plan.recipients_changes = recipients_changes(repo, seen, remote)?;
     }
     Ok(plan)
+}
+
+/// The history last fetched, while it is a replaced one the person has not
+/// taken ([`accept_replaced_remote`]). A sync that ended with
+/// [`Integration::RemoteReplaced`] ended because of it.
+pub fn replaced_remote(dirs: &StoreDirs) -> Result<Option<Replaced>, SyncError> {
+    let _reading = dirs.shared()?;
+    let store = OpenStore::open(dirs)?;
+    let repo = &store.repo;
+    let tips = tips(repo)?;
+    match fetched(&tips)? {
+        Some(fetched) => fetched.replaced(repo, tips.head),
+        None => Ok(None),
+    }
 }
 
 /// Integrates as `plan` says.
@@ -285,10 +304,10 @@ pub fn accept_replaced_remote(dirs: &StoreDirs, keep_changes: bool) -> Result<In
     let store = OpenStore::open(dirs)?;
     let repo = &store.repo;
     let tips = tips(repo)?;
-    let Some(fetched) = fetched(repo, &tips)? else {
+    let Some(fetched) = fetched(&tips)? else {
         return Ok(IntegrateReport::default());
     };
-    let Fetched { remote, seen, .. } = fetched;
+    let Fetched { remote, seen } = fetched;
     check_commit(repo, remote)?;
     let local = if keep_changes { fetched.waiting(repo, tips.head)? } else { Vec::new() };
     let report = IntegrateReport { recipients_changed: recipients_changes(repo, seen, remote)?, ..Default::default() };
