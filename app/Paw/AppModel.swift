@@ -426,8 +426,14 @@ final class AppModel {
         pendingRoute = nil
         setPath([])
         storeSession.clipboard.clearIfOurs()
-        copies.change { try $0.lockNow() }
-        toast = Toast(text: lockedToast(ended: ended))
+        do {
+            try copies.tryChange { try $0.lockNow() }
+            toast = Toast(text: lockedToast(ended: ended))
+        } catch {
+            notice = Notice(
+                problem: "Couldn't lock your passwords",
+                nextStep: "Some may still open with Face ID. Try Lock now again.")
+        }
     }
 
     /// The core forgets the PIN after 15 minutes in the background, on the
