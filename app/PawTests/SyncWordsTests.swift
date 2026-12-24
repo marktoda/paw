@@ -132,6 +132,32 @@ final class SyncWordsTests: XCTestCase {
         XCTAssertEqual(syncAgo(now.addingTimeInterval(-3_599), now: now), "59 min ago")
     }
 
+    // MARK: The unsent changes
+
+    private func renamed(_ previous: String, to entry: String) -> QueueItem {
+        QueueItem(id: "1", kind: .renamed, entry: entry, previous: previous, when: 0)
+    }
+
+    func testARenameAndAMoveSayWhatTheyDidAndWhatDiscardingDoes() {
+        let rename = renamed("work/vpn", to: "work/vpn-old")
+        XCTAssertEqual(rename.title, "Renamed vpn to vpn-old")
+        XCTAssertEqual(rename.discardDetail, "vpn-old gets its old name back.")
+
+        let move = renamed("work/vpn", to: "home/vpn")
+        XCTAssertEqual(move.title, "Moved vpn to home")
+        XCTAssertEqual(move.discardDetail, "vpn moves back to work.")
+
+        let down = renamed("vpn", to: "work/vpn")
+        XCTAssertEqual(down.discardDetail, "vpn moves back to the top.")
+    }
+
+    func testNamesAreListedWithAndBeforeTheLast() {
+        XCTAssertEqual(listed([]), "")
+        XCTAssertEqual(listed(["a"]), "a")
+        XCTAssertEqual(listed(["a", "b"]), "a and b")
+        XCTAssertEqual(listed(["a", "b", "c"]), "a, b and c")
+    }
+
     // MARK: What a sync brought in
 
     private func report(

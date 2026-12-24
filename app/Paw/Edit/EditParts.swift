@@ -103,12 +103,7 @@ struct RecipientsFooter: View {
 
     /// "Encrypted for your key." or "Encrypted for your key and key 9A1C 03F2."
     static func sentence(_ lines: [RecipientLine]) -> String {
-        let names = lines.map(\.spokenName)
-        switch names.count {
-        case 0: return "Encrypted for nobody yet."
-        case 1: return "Encrypted for \(names[0])."
-        default: return "Encrypted for \(names.dropLast().joined(separator: ", ")) and \(names[names.count - 1])."
-        }
+        lines.isEmpty ? "Encrypted for nobody yet." : "Encrypted for \(listed(lines.map(\.spokenName)))."
     }
 }
 

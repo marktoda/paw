@@ -175,7 +175,6 @@ struct SyncSummary: Identifiable, Equatable {
     }
 
     var isEmpty: Bool {
-        entryCount == 0 && keptBoth.isEmpty && keptLocal.isEmpty && droppedDeletes.isEmpty
-            && recipientsChanged.isEmpty
+        entryCount == 0 && !needsALook
     }
 }
