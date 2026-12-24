@@ -13,12 +13,12 @@ mod session;
 mod signer;
 mod task;
 mod touch;
-pub mod touch_clock;
+mod touch_clock;
 mod wire;
 
 use std::time::Duration;
 
-pub use card::{CardConnection, CardInfo, ConnectionError, KeySlot, KeyTouch};
+pub use card::{CardConnection, CardInfo, ConnectionError, KeyTouch};
 pub use enrolment::{KeyIdentity, KeyMismatch};
 pub use kdf::PinKdfStatus;
 pub use keylog::{KeyLogLine, clear_key_log, key_log, key_log_text};

@@ -364,15 +364,11 @@ private struct SyncSheetHost: View {
         }
     }
 
-    /// Said only when the core expects the login to wait for a touch: a
-    /// key whose touch is cached and was touched in the last 15 seconds
-    /// signs without one. A re-encrypt logs in nowhere.
+    /// Said only when the core can't tell whether the login will wait for
+    /// a touch. A re-encrypt logs in nowhere.
     private var touchNote: String? {
-        guard let session = model.storeSession.keyPort.session() else { return nil }
-        switch session.touchExpectation(slot: .authentication) {
-        case .notNeeded, .needed: return nil
-        case .mayBeNeeded: return "If it isn't blinking, no touch is needed."
-        }
+        guard model.storeSession.keyPort.session()?.loginTouchUnsure() == true else { return nil }
+        return "If it isn't blinking, no touch is needed."
     }
 }
 

@@ -13,7 +13,8 @@ use zeroize::Zeroizing;
 
 use super::session::{CardJob, CardStop, Halt, card_error};
 use super::task::TaskSide;
-use super::{KeyError, KeySlot};
+use super::KeyError;
+use super::card::KeySlot;
 use crate::fingerprint::Fingerprint;
 use crate::recipients::{self, Access};
 

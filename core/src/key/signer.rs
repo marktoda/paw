@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use super::session::{CardJob, CardStop, Halt, KeySession, card_error};
 use super::task::TaskSide;
-use super::{KeyError, KeySlot};
+use super::KeyError;
+use super::card::KeySlot;
 use crate::ssh::SshPublicKey;
 
 /// Something that can sign an SSH login: the card today, a device key later.

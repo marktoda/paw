@@ -1,10 +1,8 @@
-//! Whether the next use of a key slot will wait for a touch.
+//! Whether paw can tell if the next login will wait for a touch.
 //!
 //! A slot whose policy is "cached" (a YubiKey's CACHED) takes one touch for
-//! every use within 15 seconds of the last one. Asking for a touch the key
-//! will not wait for teaches people to ignore the prompt, so paw says "touch
-//! needed" only when it is sure, "may be needed" near the edge of the
-//! window, and nothing when the policy and the clock say none is needed.
+//! every use within 15 seconds of the last one. Near the edge of that
+//! window, and with a policy paw does not know, it cannot tell.
 
 use std::time::{Duration, Instant};
 
@@ -12,52 +10,61 @@ use super::KeyTouch;
 
 /// How long a cached touch lasts on a YubiKey.
 const CACHE: Duration = Duration::from_secs(15);
-/// Within this, a cached touch surely still holds: the margin covers the
-/// time between the last use and the next one reaching the key.
-const SURELY_CACHED: Duration = Duration::from_secs(10);
+/// How far from the edge of the window paw is sure: the time between two
+/// uses as paw counts it is not quite the key's.
+const MARGIN: Duration = Duration::from_secs(5);
 
-/// What to tell the person before a key operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum TouchExpectation {
-    NotNeeded,
-    Needed,
-    /// paw cannot tell: show the prompt, worded as "if it blinks".
-    MayBeNeeded,
-}
-
-/// One slot's policy and when it last did something that took a touch.
+/// The authentication slot's policy and when it last signed.
 #[derive(Debug, Clone, Copy)]
-pub struct TouchClock {
+pub(super) struct TouchClock {
     policy: KeyTouch,
     last_use: Option<Instant>,
 }
 
 impl TouchClock {
-    pub fn new(policy: KeyTouch) -> Self {
+    pub(super) fn new(policy: KeyTouch) -> Self {
         Self { policy, last_use: None }
     }
 
     /// Records a use that succeeded at `at`.
-    pub fn used_at(&mut self, at: Instant) {
+    pub(super) fn used_at(&mut self, at: Instant) {
         self.last_use = Some(at);
     }
 
-    pub fn expectation_at(&self, now: Instant) -> TouchExpectation {
+    /// Whether a use at `now` may or may not wait for a touch.
+    pub(super) fn unsure_at(&self, now: Instant) -> bool {
         match self.policy {
-            KeyTouch::Off => TouchExpectation::NotNeeded,
-            KeyTouch::EachUse => TouchExpectation::Needed,
-            KeyTouch::Unknown => TouchExpectation::MayBeNeeded,
-            KeyTouch::Cached => match self.last_use.map(|at| now.saturating_duration_since(at)) {
-                Some(since) if since < SURELY_CACHED => TouchExpectation::NotNeeded,
-                Some(since) if since < CACHE + (CACHE - SURELY_CACHED) => {
-                    TouchExpectation::MayBeNeeded
-                }
-                _ => TouchExpectation::Needed,
-            },
+            KeyTouch::Off | KeyTouch::EachUse => false,
+            KeyTouch::Unknown => true,
+            KeyTouch::Cached => self
+                .last_use
+                .is_some_and(|at| (CACHE - MARGIN..CACHE + MARGIN).contains(&now.saturating_duration_since(at))),
         }
     }
+}
 
-    pub fn expectation(&self) -> TouchExpectation {
-        self.expectation_at(Instant::now())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cached_touch_is_unsure_only_near_the_edge_of_its_window() {
+        let now = Instant::now();
+        let after = |clock: &TouchClock, secs| clock.unsure_at(now + Duration::from_secs(secs));
+        let mut cached = TouchClock::new(KeyTouch::Cached);
+        assert!(!after(&cached, 14), "never used: it waits for a touch");
+        cached.used_at(now);
+        assert_eq!([0, 9, 10, 14, 19, 20, 60].map(|secs| after(&cached, secs)), [false, false, true, true, true, false, false]);
+    }
+
+    #[test]
+    fn any_other_policy_does_not_depend_on_the_last_use() {
+        let now = Instant::now();
+        for (policy, unsure) in [(KeyTouch::Off, false), (KeyTouch::EachUse, false), (KeyTouch::Unknown, true)] {
+            let mut clock = TouchClock::new(policy);
+            assert_eq!(clock.unsure_at(now), unsure, "{policy:?}");
+            clock.used_at(now);
+            assert_eq!(clock.unsure_at(now + Duration::from_secs(14)), unsure, "{policy:?}");
+        }
     }
 }
