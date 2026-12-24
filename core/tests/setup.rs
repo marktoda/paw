@@ -239,26 +239,6 @@ fn a_wrong_fingerprint_does_not_pin_the_host() {
 // --- each failure ----------------------------------------------------------
 
 #[test]
-fn an_unreachable_host_is_its_own_failure() {
-    let sim = key(SimTouch::Off);
-    let server = GitServer::start(&[sim.ssh_public_key()]);
-    let rig = Rig::new(&sim, &server);
-    rig.at_check_host();
-    drop(server);
-
-    let error = rig.setup.check_host().unwrap_err();
-
-    // Refused, or reset by the closing server.
-    let host = match &error {
-        SetupError::Fault { fault: paw_core::fault::Fault::Remote { failure: RemoteFailure::NoConnection { host, fallback: None, .. } } }
-        | SetupError::Fault { fault: paw_core::fault::Fault::Remote { failure: RemoteFailure::Unreachable { host, .. } } } => host,
-        _ => panic!("{error:?}"),
-    };
-    assert_eq!(host, "127.0.0.1");
-    assert!(matches!(rig.setup.state(), SetupState::CheckHost { .. }));
-}
-
-#[test]
 fn the_key_check_asks_without_a_signature() {
     let sim = key(SimTouch::EachUse);
     let server = GitServer::start(&[sim.ssh_public_key()]);

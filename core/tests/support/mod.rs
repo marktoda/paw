@@ -76,6 +76,14 @@ fn isolated(mut command: Command) -> Command {
     command
 }
 
+/// A port nothing listens on, held (bound, not listening) until it is
+/// dropped so that no other test can listen there meanwhile.
+pub fn closed_port() -> (u16, tokio::net::TcpSocket) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    (socket.local_addr().unwrap().port(), socket)
+}
+
 /// A public key line for a host key the server does not hold.
 pub fn some_other_host_key() -> String {
     remote::changed_host_key()

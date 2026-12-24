@@ -6,6 +6,7 @@
 #![cfg(feature = "sim")]
 
 mod key_common;
+mod support;
 
 use std::net::TcpListener;
 use std::sync::Arc;
@@ -22,14 +23,7 @@ use paw_core::ssh::SshPublicKey;
 use paw_core::sync::address::{AddressNotice, StoreAddress};
 use paw_core::sync::hosts::{self, KnownHosts};
 use paw_core::sync::{Connection, Remote};
-
-/// A port nothing listens on, held (bound, not listening) until it is
-/// dropped so that no other test can listen there meanwhile.
-fn closed_port() -> (u16, tokio::net::TcpSocket) {
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
-    (socket.local_addr().unwrap().port(), socket)
-}
+use support::closed_port;
 
 fn at_check_host(dir: &std::path::Path, port: &Arc<KeyPort>, address: &str) -> Arc<Setup> {
     let setup = Setup::open(dir.to_string_lossy().into_owned()).unwrap();
@@ -86,7 +80,7 @@ fn port_443_refuses_a_host_that_presents_another_key() {
 }
 
 #[test]
-fn a_host_that_is_not_github_offers_nothing() {
+fn an_unreachable_host_that_is_not_github_is_its_own_failure_and_offers_nothing() {
     let port = key_port();
     let dir = tempfile::tempdir().unwrap();
     let (closed, _held) = closed_port();
@@ -94,10 +88,11 @@ fn a_host_that_is_not_github_offers_nothing() {
 
     let error = setup.check_host().unwrap_err();
 
-    let SetupError::Fault { fault: Fault::Remote { failure: RemoteFailure::NoConnection { fallback, .. } } } = &error else {
+    let SetupError::Fault { fault: Fault::Remote { failure: RemoteFailure::NoConnection { host, fallback, .. } } } = &error else {
         panic!("{error:?}")
     };
-    assert_eq!(*fallback, None);
+    assert_eq!((host.as_str(), fallback), ("127.0.0.1", &None));
+    assert!(matches!(setup.state(), SetupState::CheckHost { .. }));
     assert!(setup.use_port_fallback().is_err());
 }
 

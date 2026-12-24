@@ -19,7 +19,7 @@ use paw_core::key::{SignFailure, SshSigner};
 use paw_core::ssh::SshPublicKey;
 use paw_core::fault::Fault;
 use paw_core::remote::RemoteFailure;
-use paw_core::sync::{self, Cloned, Connection, HostKeyPin, SyncError};
+use paw_core::sync::{self, Cloned, Connection, HostKeyPin, Remote, SyncError};
 use paw_core::write::Author;
 use support::{GitServer, Phone, git};
 
@@ -239,17 +239,12 @@ fn an_untouched_key_fails_the_login() {
 fn an_unreachable_host_is_a_network_error() {
     let card = card();
     let server = GitServer::start(&[authorised_line(&card)]);
-    let remote = server.remote();
-    // Nothing listens on the port any more.
-    drop(server);
+    let (closed, _held) = support::closed_port();
+    let remote = Remote { port: closed, ..server.remote() };
 
     let error = refusal(Connection::open(&remote, &signer(&card)));
 
-    // Refused, or reset by the closing server.
-    assert!(
-        matches!(error, RemoteFailure::NoConnection { fallback: None, .. } | RemoteFailure::Unreachable { .. }),
-        "{error:?}"
-    );
+    assert!(matches!(error, RemoteFailure::NoConnection { fallback: None, .. }), "{error:?}");
 }
 
 /// Wraps a signer to record how much data a login asks it to sign.
