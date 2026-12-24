@@ -16,7 +16,9 @@ struct SyncFailure: Equatable {
     enum Kind: Equatable {
         /// No network, or the host can't be reached. Not an error to scold.
         case offline
-        case hostKeyChanged
+        /// `bundled`: paw ships with the host's keys, so Settings can't
+        /// forget them.
+        case hostKeyChanged(bundled: Bool)
         case keyNotAccepted
         /// A rule on the server refused the update.
         case pushRefused
@@ -48,7 +50,7 @@ struct SyncFailure: Equatable {
     /// `nil` after a cancel, which offers nothing.
     var step: Step? {
         switch kind {
-        case .hostKeyChanged: .openSettings
+        case .hostKeyChanged(bundled: false): .openSettings
         case .cancelled: nil
         default: .tryAgain
         }

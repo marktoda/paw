@@ -25,15 +25,28 @@ final class SyncWordsTests: XCTestCase {
     }
 
     func testAChangedHostKeyStopsSyncAndPointsToSettings() {
-        let failure = SyncFailure(
-            SyncError.Fault(fault: .remote(failure: .hostKeyChanged(
-                host: "git.example", expected: ["SHA256:aaa", "SHA256:bbb"], presented: "SHA256:ccc", bundled: false))),
-            during: .refresh, unpushed: 0, host: "git.example")
-        XCTAssertEqual(failure.kind, .hostKeyChanged)
+        let failure = changedHostKey("git.example", bundled: false)
+        XCTAssertEqual(failure.kind, .hostKeyChanged(bundled: false))
         XCTAssertEqual(failure.problem, "git.example's identity changed")
         XCTAssertEqual(failure.details, ["Expected SHA256:aaa or SHA256:bbb", "It presented SHA256:ccc"])
         XCTAssertEqual(failure.pill, "Sync stopped \u{00B7} Review")
+        XCTAssertTrue(failure.nextStep.contains("intercepting the connection"), failure.nextStep)
+        XCTAssertTrue(failure.nextStep.contains("tap Forget server key in Settings"), failure.nextStep)
         XCTAssertEqual(failure.step?.title, "Open Settings")
+    }
+
+    func testABundledHostsChangedKeyIsNotSentToSettings() {
+        let failure = changedHostKey("github.com", bundled: true)
+        XCTAssertTrue(failure.nextStep.contains("this isn't github.com. Try another network."), failure.nextStep)
+        XCTAssertFalse(failure.nextStep.contains("Forget"), failure.nextStep)
+        XCTAssertEqual(failure.step?.title, "Try again")
+    }
+
+    private func changedHostKey(_ host: String, bundled: Bool) -> SyncFailure {
+        SyncFailure(
+            SyncError.Fault(fault: .remote(failure: .hostKeyChanged(
+                host: host, expected: ["SHA256:aaa", "SHA256:bbb"], presented: "SHA256:ccc", bundled: bundled))),
+            during: .refresh, unpushed: 0, host: host)
     }
 
     func testARejectedKeySaysWhatWasNotDone() {

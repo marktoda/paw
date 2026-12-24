@@ -145,7 +145,7 @@ A server that accepts the key but not the repository is caught at S3. russh send
 | Repo missing | "No store at that address." / "The server says you/password-store doesn't exist, or this key can't see it." |
 | Offline or DNS | "Can't reach github.com." / "Check your connection and try again." |
 | Not a pass store | "That repository isn't a pass store." / "It has no .gpg-id file at the top." |
-| Host key changed | "The server's identity changed." / "This can mean someone is intercepting the connection. Nothing was sent." Old and new fingerprints. "If the server's admin confirms the change, go to Settings › Store › Forget server key." **Stop** |
+| Host key changed | "The server's identity changed." / "This can mean someone is intercepting the connection. Nothing was sent." Old and new fingerprints. "If the server's admin confirms the new fingerprint, tap I expected this change." **Start setup again**, **I expected this change** (not for a bundled host: "github.com's real keys are built into paw, so this isn't github.com. Try another network.") |
 | Empty repo | "That store is empty." **Continue anyway** |
 
 **S4 Check.** Headline "Check that your key opens it". Body: "paw will open one entry to be sure. It won't show or keep the password." The core picks the first entry whose recipient key ID matches the key's decryption key. `KeySheet` titled "Check your key" goes straight to Touch.
@@ -326,7 +326,7 @@ These rows are informational and dismissible. Sync is never blocked and nothing 
 | Device key refused | Attention row | "Background updates stopped." / "The server no longer accepts this iPhone's key." **Fix** opens the background-updates screen |
 | YubiKey refused on push | Key sheet, before PIN or touch | "The server didn't accept this key." / "Your changes are still waiting on this iPhone." **Copy SSH key**, **Try again** |
 | Push refused by a server rule | Key sheet | "The server refused the changes." / server message under Details |
-| Host key changed | Attention row or sheet | "The server's identity changed." / "paw stopped syncing to be safe. If the server's admin confirms the change, go to Settings › Store › Forget server key." Old and new fingerprints |
+| Host key changed | Attention row or sheet | "The server's identity changed." / "This can mean someone is intercepting the connection. Nothing was sent. If the server's admin confirms the new fingerprint, tap Forget server key in Settings." **Open Settings**; for a bundled host the words of S3 and **Try again**. Old and new fingerprints |
 
 The only way past a host key change is Settings › Store › "Forget server key", a separate deliberate act. A bundled host's key cannot be forgotten; a change there waits for an app update (5.3).
 
