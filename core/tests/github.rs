@@ -932,6 +932,8 @@ fn a_stalled_transfer_ends_by_the_deadline() {
     let started = std::time::Instant::now();
     let report = w.account.background_refresh_with(secs(2), &|_| false);
     let took = started.elapsed();
+    // It was the transfer that ran out of time, not a step before it.
+    wait_for_stalled_pack(&w);
     w.github.release_packs();
 
     assert_eq!(report.outcome, BackgroundOutcome::OutOfTime, "{report:?}");
