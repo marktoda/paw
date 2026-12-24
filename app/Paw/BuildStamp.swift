@@ -1,8 +1,8 @@
 import Foundation
 
-/// Which build this is, for Settings: the commit it was built from and the
-/// Xcode configuration (Debug or Release), from the Info.plist keys
-/// `app/project.yml` sets. CI passes the commit (`PAW_COMMIT`); a build
+/// Which build this is, for Settings and Copy diagnostics: the commit it
+/// was built from and the Xcode configuration (Debug or Release), from the
+/// Info.plist keys `app/project.yml` sets. CI passes the commit (`PAW_COMMIT`); a build
 /// made without it (`unknown`, the project's default) leaves it out.
 enum BuildStamp {
     static var commit: String? { value("PawCommit") }

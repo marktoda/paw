@@ -127,8 +127,8 @@ struct KeyDiagnosticsView: View {
     /// core/tests/settings.rs); the app gives only what it alone knows.
     private func copyReport() {
         let facts = DiagnosticsFacts(
-            appVersion: Self.bundleString("CFBundleShortVersionString"),
-            appBuild: Self.bundleString("CFBundleVersion"),
+            appVersion: BuildStamp.commit ?? "unknown",
+            appBuild: BuildStamp.configuration ?? "unknown",
             systemVersion: "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)",
             deviceModel: Device.model,
             lastSync: model.storeSession.syncing?.pillState.lastSync,
@@ -147,10 +147,6 @@ struct KeyDiagnosticsView: View {
             Self.copyForDesktop(text)
             copiedReport = text
         }
-    }
-
-    private static func bundleString(_ key: String) -> String {
-        Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "not recorded"
     }
 
     // MARK: Key log
