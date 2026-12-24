@@ -418,6 +418,7 @@ final class AppModel {
     func lockNow() {
         let ended = copies.list.count
         locks += 1
+        notice = nil
         keyTask.cancelAll()
         keyPort.session()?.forgetPin()
         // A Face ID open that started before this finishes into a locked

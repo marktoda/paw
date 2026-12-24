@@ -65,7 +65,7 @@ impl PinKdf {
         Ok(match sw {
             apdu::SW_OK => Self::parse(&body),
             apdu::SW_DATA_NOT_FOUND | apdu::SW_NOT_FOUND => Ok(Self::Plain),
-            sw => Err(unsupported(format!("the key's KDF setting could not be read ({sw:04X})"))),
+            sw => Err(KeyError::Reader { detail: format!("its KDF setting could not be read ({sw:04X})") }),
         })
     }
 

@@ -768,7 +768,7 @@ fn a_key_whose_kdf_setting_cannot_be_read_is_refused_before_the_pin() {
     let task = open(&rig, ENTRY, &driver);
     let error = failed(&finish(&task));
 
-    assert!(matches!(&error, KeyError::PinKdfUnsupported { .. }), "{error:?}");
+    assert!(matches!(&error, KeyError::Reader { .. }), "{error:?}");
     assert!(!driver.saw(is_pin));
     assert_eq!(rig.sim.verify_attempts(), 0);
     assert_eq!(rig.sim.pin_tries_left(), 3);
