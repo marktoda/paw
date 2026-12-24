@@ -48,6 +48,15 @@ pub struct IntegrateReport {
 }
 
 impl IntegrateReport {
+    /// Whether it holds something the person has to see, more than which
+    /// entries came in.
+    pub(crate) fn needs_a_look(&self) -> bool {
+        !(self.kept_both.is_empty()
+            && self.kept_local.is_empty()
+            && self.dropped_deletes.is_empty()
+            && self.recipients_changed.is_empty())
+    }
+
     fn note(&mut self, notes: ReplayNotes) {
         self.replayed += notes.replayed;
         self.kept_both.extend(notes.kept_both);
@@ -183,33 +192,81 @@ fn fetched(tips: &Tips) -> Result<Option<Fetched>, SyncError> {
     Ok(Some(Fetched { remote, seen }))
 }
 
-/// What integrating `origin/<branch>` into the current branch would do,
-/// worked out without changing anything ([`plan`]); [`apply`] does it.
-pub(crate) struct Plan {
-    tips: Tips,
-    fetched: Option<Fetched>,
-    /// What the fetched tip holds that paw will not check out.
-    pub(crate) refused: Vec<RefusedPath>,
-    /// The `.gpg-id` changes integrating would report; none if the
-    /// remote's history was replaced (that is its own decision).
-    pub(crate) recipients_changes: Vec<String>,
-    /// The remote's history was replaced: integrating changes nothing.
-    pub(crate) replaced: Option<Replaced>,
+/// What integrating `origin/<branch>` into the current branch would do
+/// ([`plan`]).
+pub(crate) enum Plan {
+    /// The remote has no such branch.
+    NothingFetched,
+    /// The fetched tip holds what paw will not check out.
+    Refused(Vec<RefusedPath>),
+    /// The remote's history was replaced: the person has to choose.
+    Replaced(Replaced),
+    Land(Landing),
 }
 
+/// The new tip, already built, and what moving there does.
+pub(crate) struct Landing {
+    tips: Tips,
+    remote: Oid,
+    tip: Oid,
+    pub(crate) report: IntegrateReport,
+}
+
+/// Works out the integrate, the replay too: it writes objects, and leaves
+/// every ref, the index and the working copy alone.
+///
+/// Fails with [`crate::remote::RemoteFailure::RefusedContent`] if a commit
+/// rebuilt on the remote's tip holds something paw will not check out.
 pub(crate) fn plan(_reading: &Shared, store: &OpenStore) -> Result<Plan, SyncError> {
     let repo = &store.repo;
     let tips = tips(repo)?;
-    let mut plan = Plan { fetched: fetched(&tips)?, tips, refused: Vec::new(), recipients_changes: Vec::new(), replaced: None };
-    let Some(fetched @ Fetched { remote, seen }) = plan.fetched else {
-        return Ok(plan);
+    let Some(fetched) = fetched(&tips)? else {
+        return Ok(Plan::NothingFetched);
     };
-    plan.refused = guard::check_tree(repo, repo.find_commit(remote).map_err(git_err)?.tree_id()).map_err(git_err)?;
-    plan.replaced = fetched.replaced(repo, plan.tips.head)?;
-    if plan.replaced.is_none() {
-        plan.recipients_changes = recipients_changes(repo, seen, remote)?;
+    let (head, remote) = (tips.head, fetched.remote);
+    let refused = guard::check_tree(repo, repo.find_commit(remote).map_err(git_err)?.tree_id()).map_err(git_err)?;
+    if !refused.is_empty() {
+        return Ok(Plan::Refused(refused));
     }
-    Ok(plan)
+    if let Some(replaced) = fetched.replaced(repo, head)? {
+        return Ok(Plan::Replaced(replaced));
+    }
+    let local = fetched.waiting(repo, head)?;
+    let remote_is_in_head = head == remote || repo.graph_descendant_of(head, remote).map_err(git_err)?;
+    let (onto, local) = if remote_is_in_head { (head, &[][..]) } else { (remote, &local[..]) };
+    let mut landing = rebuild(repo, tips, fetched, onto, local)?;
+    landing.report.fast_forwarded = commits_between(repo, remote, &[head])?.len() as u32;
+    Ok(Plan::Land(landing))
+}
+
+/// Rebuilds `local` on `onto`, as new objects only.
+fn rebuild(
+    repo: &Repository,
+    tips: Tips,
+    Fetched { remote, seen }: Fetched,
+    onto: Oid,
+    local: &[PawCommit<'_>],
+) -> Result<Landing, SyncError> {
+    let mut report = IntegrateReport { recipients_changed: recipients_changes(repo, seen, remote)?, ..Default::default() };
+    let mut replay = Replay::onto(repo, onto)?;
+    for commit in local {
+        replay.apply(commit)?;
+    }
+    let tip = replay.tip();
+    report.note(replay.notes);
+    report.note_entries(repo, tips.head, tip)?;
+    Ok(Landing { tips, remote, tip, report })
+}
+
+impl Landing {
+    /// Moves the branch, index and working copy to the new tip together,
+    /// and last-seen to the remote's.
+    pub(crate) fn land(self, held: &Exclusive, store: &OpenStore, why: &str) -> Result<IntegrateReport, SyncError> {
+        let Self { tips, remote, tip, report } = self;
+        ensure_clean(&store.repo)?;
+        move_branch(held, store, WorkingCopy::Clean, &tips.branch, tips.head, tip, Some((&tips.seen_ref, remote)), why)?;
+        Ok(report)
+    }
 }
 
 /// The history last fetched, while it is a replaced one the person has not
@@ -226,64 +283,22 @@ pub fn replaced_remote(dirs: &StoreDirs) -> Result<Option<Replaced>, SyncError> 
     }
 }
 
-/// Integrates as `plan` says.
+/// The reflog's word for an integrate.
+pub(crate) const INTEGRATE: &str = "paw: integrate";
+
+/// Integrates what was fetched, whatever it reports.
 ///
 /// If the remote's tip, or a commit rebuilt on it, holds something paw
 /// will not check out ([`super::refused_remote`]), this fails with
 /// [`crate::remote::RemoteFailure::RefusedContent`] naming the paths, and
 /// the branch, the working copy and the unpushed changes stay as they were.
-pub(crate) fn apply(held: &Exclusive, store: &OpenStore, plan: Plan) -> Result<Integration, SyncError> {
-    let repo = &store.repo;
-    let Plan { tips, fetched, refused, recipients_changes, replaced } = plan;
-    let Some(fetched) = fetched else {
-        return Ok(Integration::Integrated(IntegrateReport::default()));
-    };
-    if !refused.is_empty() {
-        return Err(guard::Refused(refused).into());
+pub(crate) fn integrate(held: &Exclusive, store: &OpenStore) -> Result<Integration, SyncError> {
+    match plan(held, store)? {
+        Plan::NothingFetched => Ok(Integration::Integrated(IntegrateReport::default())),
+        Plan::Refused(paths) => Err(guard::Refused(paths).into()),
+        Plan::Replaced(replaced) => Ok(Integration::RemoteReplaced(replaced)),
+        Plan::Land(landing) => Ok(Integration::Integrated(landing.land(held, store, INTEGRATE)?)),
     }
-    if let Some(replaced) = replaced {
-        return Ok(Integration::RemoteReplaced(replaced));
-    }
-
-    let remote = fetched.remote;
-    let local = fetched.waiting(repo, tips.head)?;
-    let mut report = IntegrateReport { recipients_changed: recipients_changes, ..Default::default() };
-    let remote_is_in_head =
-        tips.head == remote || repo.graph_descendant_of(tips.head, remote).map_err(git_err)?;
-    let (onto, local) = if remote_is_in_head {
-        (tips.head, &[][..])
-    } else {
-        report.fast_forwarded = commits_between(repo, remote, &[tips.head])?.len() as u32;
-        (remote, &local[..])
-    };
-    Ok(Integration::Integrated(land(held, store, &tips, onto, remote, local, report, "paw: integrate")?))
-}
-
-/// Rebuilds `local` on `onto`, then moves the branch, index and working
-/// copy there together, and last-seen to `remote`. Returns `report` with
-/// what that did.
-#[allow(clippy::too_many_arguments)]
-fn land(
-    held: &Exclusive,
-    store: &OpenStore,
-    tips: &Tips,
-    onto: Oid,
-    remote: Oid,
-    local: &[PawCommit<'_>],
-    mut report: IntegrateReport,
-    why: &str,
-) -> Result<IntegrateReport, SyncError> {
-    let repo = &store.repo;
-    ensure_clean(repo)?;
-    let mut replay = Replay::onto(repo, onto)?;
-    for commit in local {
-        replay.apply(commit)?;
-    }
-    let tip = replay.tip();
-    report.note(replay.notes);
-    report.note_entries(repo, tips.head, tip)?;
-    move_branch(held, store, WorkingCopy::Clean, &tips.branch, tips.head, tip, Some((&tips.seen_ref, remote)), why)?;
-    Ok(report)
 }
 
 /// After [`Integration::RemoteReplaced`], takes the remote's new history:
@@ -297,11 +312,9 @@ pub fn accept_replaced_remote(dirs: &StoreDirs, keep_changes: bool) -> Result<In
     let Some(fetched) = fetched(&tips)? else {
         return Ok(IntegrateReport::default());
     };
-    let Fetched { remote, seen } = fetched;
-    check_commit(repo, remote)?;
+    check_commit(repo, fetched.remote)?;
     let local = if keep_changes { fetched.waiting(repo, tips.head)? } else { Vec::new() };
-    let report = IntegrateReport { recipients_changed: recipients_changes(repo, seen, remote)?, ..Default::default() };
-    land(&held, &store, &tips, remote, remote, &local, report, "paw: take replaced remote")
+    rebuild(repo, tips, fetched, fetched.remote, &local)?.land(&held, &store, "paw: take replaced remote")
 }
 
 fn recipients_changes(repo: &Repository, before: Oid, after: Oid) -> Result<Vec<String>, SyncError> {

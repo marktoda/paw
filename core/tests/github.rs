@@ -7,6 +7,7 @@
 
 mod key_common;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -25,7 +26,8 @@ use paw_core::sim::remote::SimRemote;
 use paw_core::sync::operation::{self, SyncState};
 use paw_core::fault::Fault;
 use paw_core::remote::RemoteFailure;
-use paw_core::sync::{self, SyncError};
+use paw_core::sync::{self, IntegrateReport, SyncError};
+use paw_core::write::WriteStore;
 
 use key_common::{PIN, SetupRig, signer};
 
@@ -149,6 +151,18 @@ fn push_link(remote: &SimRemote) {
     let tree = repo.find_tree(tree.write().unwrap()).unwrap();
     let who = git2::Signature::now("Desktop", "desktop@example.com").unwrap();
     repo.commit(Some("refs/heads/main"), &who, &who, "A link.", &tree, &[&parent]).unwrap();
+}
+
+/// A commit on the remote's `main` removing the file `path`.
+fn remove_on_remote(remote: &SimRemote, path: &str) {
+    let repo = git2::Repository::open_bare(remote.bare()).unwrap();
+    let parent = repo.find_commit(repo.refname_to_id("refs/heads/main").unwrap()).unwrap();
+    let mut index = git2::Index::new().unwrap();
+    index.read_tree(&parent.tree().unwrap()).unwrap();
+    index.remove_path(Path::new(path)).unwrap();
+    let tree = repo.find_tree(index.write_tree_to(&repo).unwrap()).unwrap();
+    let who = git2::Signature::now("Desktop", "desktop@example.com").unwrap();
+    repo.commit(Some("refs/heads/main"), &who, &who, "Remove.", &tree, &[&parent]).unwrap();
 }
 
 /// Replaces the remote's `main` with an unrelated history.
@@ -714,6 +728,51 @@ fn local_changes_are_replayed_onto_a_background_fetch() {
     // The token never pushes.
     assert_eq!(w.remote.tip().unwrap(), remote_tip);
     w.assert_consistent();
+}
+
+/// What a refresh may move in the store: its files, index, branch and
+/// record of the tip last seen. Not what a fetch writes.
+fn local_state(w: &World) -> BTreeMap<PathBuf, Vec<u8>> {
+    let fetched = [".git/objects", ".git/refs/remotes", ".git/logs/refs/remotes", ".git/FETCH_HEAD"].map(|p| w.repo().join(p));
+    files_under(&w.repo()).into_iter().filter(|(path, _)| !fetched.iter().any(|f| path.starts_with(f))).collect()
+}
+
+#[test]
+fn an_entry_changed_on_both_sides_is_left_by_the_background_and_reported_in_front() {
+    const ENTRY: &str = "web/example.com";
+    const FILE: &str = "web/example.com.gpg";
+    let edit_here = |w: &World| {
+        let author = paw_core::write::Author { name: "iPhone".into(), email: "paw@localhost".into() };
+        steps::commit(&w.store(), FILE, b"mine", "Edit password for web/example.com using paw.", &author).unwrap();
+    };
+    let delete_here = |w: &World| WriteStore::open(w.state_dir()).delete(ENTRY).map(drop).unwrap();
+    let edit_there = |w: &World| w.remote.commit_file(FILE.into(), b"theirs".to_vec(), "Edit.".into()).map(drop).unwrap();
+    let delete_there = |w: &World| remove_on_remote(&w.remote, FILE);
+    type Step<'a> = &'a dyn Fn(&World);
+    type Told = fn(&IntegrateReport) -> Vec<&String>;
+    let cases: [(Step, Step, Told); 3] = [
+        (&edit_here, &edit_there, |report| report.kept_both.iter().map(|kept| &kept.entry).collect()),
+        (&edit_here, &delete_there, |report| report.kept_local.iter().collect()),
+        (&delete_here, &edit_there, |report| report.dropped_deletes.iter().collect()),
+    ];
+    for (case, (here, there, told)) in cases.into_iter().enumerate() {
+        let w = world();
+        w.set_up();
+        here(&w);
+        there(&w);
+        let before = local_state(&w);
+
+        for _ in 0..2 {
+            let outcome = w.account.background_refresh_with(secs(25), &|_| false);
+            assert_eq!(outcome, BackgroundOutcome::NeedsDecision, "case {case}");
+            assert!(local_state(&w) == before, "case {case}: the store changed");
+        }
+
+        let report = w.account.refresh_store().unwrap().integration;
+        assert_eq!(told(&report), [ENTRY], "case {case}: {report:?}");
+        w.assert_consistent();
+        assert_eq!(w.account.background_refresh_with(secs(25), &|_| false), BackgroundOutcome::UpToDate, "case {case}");
+    }
 }
 
 #[test]

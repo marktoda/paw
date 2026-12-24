@@ -9,9 +9,9 @@
 //! remote is the repository chosen in the picker.
 //!
 //! [`GitHubAccount::background_refresh_stoppable`] is what a background task calls,
-//! with nobody present. It does what a refresh does without a decision
-//! (fast-forward, replay local changes), and parks the rest for the
-//! person, changing nothing ([`BackgroundOutcome::NeedsDecision`]).
+//! with nobody present. It does what a refresh does when there is nothing
+//! to tell the person (fast-forward, replay local changes), and parks the
+//! rest for them, changing nothing ([`BackgroundOutcome::NeedsDecision`]).
 //!
 //! It is bounded by a deadline and stops between whole steps once past it
 //! or once its `stop` says so (the transfer is also cut at the next chunk);
@@ -38,7 +38,7 @@ use crate::files::{layout, values};
 use crate::remote::RemoteFailure;
 use crate::lock::{Exclusive, StoreDirs};
 use crate::sync::address::{StoreAddress, github_repository, saved_address};
-use crate::sync::integrate;
+use crate::sync::integrate::{self, Plan};
 use crate::sync::operation::SyncReport;
 use crate::sync::{OpenStore, SyncError, TransferProgress};
 
@@ -111,8 +111,9 @@ pub enum BackgroundOutcome {
     /// New changes came in.
     Updated,
     /// The server has something the person has to see or decide: a tree
-    /// paw will not check out, a replaced history or a changed `.gpg-id`.
-    /// Nothing was changed; a refresh in front says which it is.
+    /// paw will not check out, a replaced history, a changed `.gpg-id`, or
+    /// an entry changed on both sides. Nothing was changed; a refresh in
+    /// front says which it is.
     NeedsDecision,
     /// The deadline came first; the store is as it was or fully updated.
     OutOfTime,
@@ -215,19 +216,19 @@ impl GitHubAccount {
         if stopping(RefreshStep::Check) {
             return BackgroundOutcome::OutOfTime;
         }
-        let plan = match integrate::plan(&held, &store) {
-            Ok(plan) => plan,
+        let landing = match integrate::plan(&held, &store) {
+            Ok(Plan::NothingFetched) => return BackgroundOutcome::UpToDate,
+            Ok(Plan::Refused(_) | Plan::Replaced(_)) => return BackgroundOutcome::NeedsDecision,
+            Ok(Plan::Land(landing)) if landing.report.needs_a_look() => return BackgroundOutcome::NeedsDecision,
+            Ok(Plan::Land(landing)) => landing,
             Err(e) => return failed(e),
         };
-        if !plan.refused.is_empty() || plan.replaced.is_some() || !plan.recipients_changes.is_empty() {
-            return BackgroundOutcome::NeedsDecision;
-        }
 
         if stopping(RefreshStep::Integrate) {
             return BackgroundOutcome::OutOfTime;
         }
-        match crate::sync::operation::integrate_fetched(&held, &store, plan) {
-            Ok(report) if report.integration.fast_forwarded > 0 => BackgroundOutcome::Updated,
+        match landing.land(&held, &store, integrate::INTEGRATE) {
+            Ok(report) if report.fast_forwarded > 0 => BackgroundOutcome::Updated,
             Ok(_) => BackgroundOutcome::UpToDate,
             Err(e) => failed(e),
         }
@@ -273,7 +274,7 @@ impl GitHubAccount {
         let store = OpenStore::open(&self.store)?;
         let held =
             self.fetch_with_token(&store, &http, &link, crate::lock::FETCH_WAIT, &|| crate::lock::DEFAULT_WAIT, None)?;
-        crate::sync::operation::integrate_fetched(&held, &store, integrate::plan(&held, &store)?)
+        crate::sync::operation::integrate_fetched(&held, &store)
     }
 
     /// The background refresh: at most `seconds` long, never asks anyone
