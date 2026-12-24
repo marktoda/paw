@@ -41,9 +41,7 @@ private enum AutoFillOffer {
 /// What the store gives as it opens, read off the main thread.
 private struct AutoFillLoad {
     let opening: AutoFillOpening
-    /// Entries with a live Face ID copy. A list that can't be read marks
-    /// none: each still fills, with the key.
-    var live: [String] = []
+    var live: Set<String> = []
     var withCode: [String] = []
     var site: String?
     /// `nil` for a suggestion whose entry is no longer in the store.
@@ -52,7 +50,7 @@ private struct AutoFillLoad {
     init(_ opening: AutoFillOpening, for request: AutoFillRequest) {
         self.opening = opening
         guard case .ready(let source) = opening else { return }
-        live = ((try? source.copies?.list()) ?? []).map(\.entry)
+        live = source.entriesWithCopy()
         withCode = source.codes.entries(store: source.store)
         switch request {
         case .list(let services):
@@ -72,7 +70,8 @@ private struct AutoFillLoad {
 /// The password never reaches a view: it goes from the opened entry
 /// straight to the provider, and the entry is wiped at once. So does a
 /// one-time code, made from the entry at that moment: neither the code nor
-/// its secret is kept. File and card work runs off the main thread.
+/// its secret is kept. The store is opened, and the key and Face ID asked,
+/// off the main thread.
 ///
 /// Which entries a list offers for a site comes from names alone: nothing
 /// is decrypted to build a list or a suggestion (design.md 5.6 rule 6).
@@ -125,7 +124,8 @@ final class AutoFillModel {
         didSet { search() }
     }
     private(set) var hits: [SearchHit] = []
-    /// Entries with a live Face ID copy.
+    /// Entries with a live Face ID copy, read again after each open: any
+    /// may end copies, and one with the key may keep one.
     private var live: Set<String> = []
     private(set) var notice: Notice?
     private(set) var keyEntry: EntryRef?
@@ -190,7 +190,7 @@ final class AutoFillModel {
             // touches the card.
             keyTask.reader = KeyReader(port: source.keyPort, source: source.keys)
             keepsCopies = source.copies?.copiesEnabled() == true
-            live = Set(load.live)
+            live = load.live
             guard let offer = load.offer else {
                 end(.credentialIdentityNotFound)
                 return
@@ -390,9 +390,16 @@ final class AutoFillModel {
     private func openWithFaceId(_ entry: EntryRef) {
         guard let source, let copies = source.copies else { return }
         page = .faceId(entry)
-        faceId.open(entry, store: source.store, copies: copies, reason: purpose(entry)) { [weak self] result in
+        faceId.open(
+            entry, store: source.store, copies: copies, reason: purpose(entry),
+            answered: { [weak self] in self?.rereadCopies() }
+        ) { [weak self] result in
             self?.faceIdFinished(entry, result)
         }
+    }
+
+    private func rereadCopies() {
+        live = source?.entriesWithCopy() ?? []
     }
 
     private func faceIdFinished(_ entry: EntryRef, _ result: Result<FaceIdOpen, Error>) {
@@ -400,7 +407,6 @@ final class AutoFillModel {
         case .success(.opened(let opened)):
             fill(opened, entry: entry)
         case .success(.needsKey):
-            live.remove(entry.path)
             page = .list
             openWithKey(entry)
         case .failure(let error):
@@ -559,9 +565,7 @@ extension AutoFillModel {
             opened: { [weak self] opened in
                 // A copy that wasn't kept goes unsaid: the request ends
                 // with the fill, and the next fill uses the key again.
-                if opened.faceIdUntilMs != nil {
-                    self?.live.insert(entry.path)
-                }
+                self?.rereadCopies()
                 self?.fill(opened.entry, entry: entry)
                 // A fill shows no Done: the request ends there.
                 return .close
