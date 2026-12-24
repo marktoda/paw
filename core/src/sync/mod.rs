@@ -179,7 +179,6 @@ pub(crate) fn fetch_into<T, E: From<PawError>>(
     transfer: impl FnOnce(&Repository) -> Result<T, E>,
 ) -> Result<(T, Exclusive), E> {
     let fetching = store.dirs.fetching(fetch_wait)?;
-    crate::lock::remove_stale_fetch_locks(store.dirs.repo_dir());
     let repo = &store.repo;
     delete_fetched_refs(repo, &fetched_refs(repo)?);
     let transferred = transfer(repo)?;

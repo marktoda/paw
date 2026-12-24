@@ -39,18 +39,19 @@
 //! [`Shared`] (an [`Exclusive`] is one too), so neither can be called
 //! without the lock held; public entry points take the lock and pass it
 //! down. The [`Exclusive`] says which store it holds, and what writes the
-//! state files it guards is given nothing else to write to. As a safety net a thread that already holds a store's lock and
-//! asks for it again gets a nested guard instead of waiting on itself
-//! (asking to change a store it is only reading is refused with an error),
-//! so no public function can deadlock on its own thread.
+//! state files it guards is given nothing else to write to. As a safety net
+//! a thread that already holds a store's lock and asks for it again gets a
+//! nested guard instead of waiting on itself (asking to change a store it
+//! is only reading is refused with an error), so no public function can
+//! deadlock on its own thread.
 //!
 //! **Stale git locks.** paw writes git's own files only with the exclusive
 //! lock held, so a `*.lock` file that git left in `.git` (`index.lock`,
 //! `refs/.../main.lock`) when a holder was killed can only be dead: taking
 //! the exclusive lock removes them ([`remove_stale_git_locks`]). Fetches
 //! write objects, their private refs and `shallow.lock` without the store
-//! lock, under the store's fetch lock ([`StoreDirs::fetching`]), which
-//! cleans those itself.
+//! lock, under the store's fetch lock ([`StoreDirs::fetching`]): taking
+//! that removes theirs ([`remove_stale_fetch_locks`]).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -173,7 +174,11 @@ impl StoreDirs {
         if holds(&self.store_lock().key).is_some() {
             return Err(PawError::Store("paw asked for the fetch lock while holding the store".into()));
         }
-        Ok(Fetching { _held: acquire(&self.in_process("fetch"), Mode::Exclusive, wait)? })
+        let held = acquire(&self.in_process("fetch"), Mode::Exclusive, wait)?;
+        if !held.nested {
+            remove_stale_fetch_locks(&self.repo);
+        }
+        Ok(Fetching { _held: held })
     }
 
     /// Takes the store's push lock, held by a send from before it reads the
@@ -498,7 +503,7 @@ fn remove_locks_under(dir: &Path, skip: &[PathBuf], depth: usize) {
 /// Removes what a killed fetch left: its private refs' lock files and the
 /// lock files of a pack index it was writing, and `shallow.lock`. Called
 /// with the fetch lock held.
-pub(crate) fn remove_stale_fetch_locks(repo: &Path) {
+fn remove_stale_fetch_locks(repo: &Path) {
     let git = repo.join(".git");
     let _ = std::fs::remove_file(git.join(SHALLOW_LOCK));
     for dir in crate::files::refs::fetched_dirs(&git) {
@@ -580,6 +585,27 @@ mod tests {
         assert!(kept.iter().all(|p| p.exists()));
         assert!(dir.path().join(crate::files::layout::STORE_LOCK).exists());
         drop(held);
+    }
+
+    #[test]
+    fn taking_the_fetch_lock_removes_what_a_killed_fetch_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StoreDirs::new(dir.path());
+        let git = store.repo_dir().join(".git");
+        let stale = [
+            git.join("shallow.lock"),
+            git.join("refs/paw/fetch/main.lock"),
+            git.join("objects/pack/pack-1.idx.lock"),
+        ];
+        // May be a save's, being written now.
+        let kept = git.join("index.lock");
+        for path in stale.iter().chain([&kept]) {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"").unwrap();
+        }
+        let _fetching = store.fetching(Duration::ZERO).unwrap();
+        assert!(stale.iter().all(|p| !p.exists()));
+        assert!(kept.exists());
     }
 
     #[test]
