@@ -89,16 +89,10 @@ pub enum UnusableKeyReason {
     /// `detail` says what the card asked for, when known.
     #[error("this key uses a PIN setting (KDF) that paw doesn't support yet. paw has not sent it the PIN, so no try was used")]
     PinKdfUnsupported { detail: Option<String> },
-    #[error("it has no authentication key, so it cannot log in to a git host")]
-    NoAuthenticationKey,
-    /// Its authentication key is `algorithm` ("RSA", …), and paw logs in
-    /// with Ed25519 only.
-    #[error("its authentication key is {algorithm}, not Ed25519")]
-    AuthenticationKeyNotEd25519 { algorithm: String },
-    #[error("it has no decryption key")]
-    NoDecryptionKey,
-    #[error("this is not the key read at the start of setup; plug that one in")]
-    NotTheKeyRead,
+    /// It has no decryption key, or no authentication key paw can log in
+    /// with: the error any key task would end with.
+    #[error("{error}")]
+    Key { error: KeyError },
     #[error("the key read from the card does not match its fingerprint")]
     CardKeyMismatch,
 }
@@ -513,17 +507,9 @@ impl SetupFlow {
             return Err(SetupError::UnusableKey { reason: UnusableKeyReason::PinKdfUnsupported { detail: pin_kdf.detail } });
         }
         // A key with neither is named by its missing decryption key.
-        let Some(decryption) = info.decryption_fingerprint.clone() else {
-            return Err(SetupError::UnusableKey { reason: UnusableKeyReason::NoDecryptionKey });
-        };
-        let ssh = ssh.map_err(|error| SetupError::UnusableKey {
-            reason: match error {
-                KeyError::AuthenticationKeyNotEd25519 { algorithm } => {
-                    UnusableKeyReason::AuthenticationKeyNotEd25519 { algorithm }
-                }
-                _ => UnusableKeyReason::NoAuthenticationKey,
-            },
-        })?;
+        let unusable = |error| SetupError::UnusableKey { reason: UnusableKeyReason::Key { error } };
+        let decryption = info.decryption_fingerprint.clone().ok_or_else(|| unusable(KeyError::NoDecryptionKey))?;
+        let ssh = ssh.map_err(unusable)?;
         self.go(Saved::Address(SetupKey {
             ident: info.ident.clone(),
             ssh: ssh.clone(),
@@ -688,13 +674,10 @@ impl SetupFlow {
     ) -> Result<SetupState, SetupError> {
         let reached = self.reached(&[Step::TestDecrypt], "finish the key check")?;
         let read = &reached.key.decryption;
-        if identity.decryption_fingerprint.as_ref() != Some(read) {
-            return Err(SetupError::UnusableKey { reason: UnusableKeyReason::NotTheKeyRead });
-        }
         // The key about to be trusted for every future save must be the very
-        // key whose fingerprint the card reported, not merely one handed in
-        // alongside it.
-        if Fingerprint::of(card_key) != *read {
+        // key whose fingerprint the card reported at the start, not merely
+        // one handed in alongside it.
+        if identity.decryption_fingerprint.as_ref() != Some(read) || Fingerprint::of(card_key) != *read {
             return Err(SetupError::UnusableKey { reason: UnusableKeyReason::CardKeyMismatch });
         }
         // The keyring and the enrolment change as one critical section.

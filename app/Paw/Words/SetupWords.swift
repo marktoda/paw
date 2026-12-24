@@ -1,5 +1,17 @@
 import Foundation
 
+extension WordTable {
+    /// The app's words, but for another key: setup holds to the key it read
+    /// first.
+    static let setup = WordTable(
+        differentKey: { mismatch in
+            WordTable.namingBothKeys(
+                mismatch, problem: "This isn't the key you started setup with", expected: "The first key")
+        },
+        keyUnreadable: app.keyUnreadable,
+        faceIdNotice: app.faceIdNotice)
+}
+
 /// How setup words what stopped it: what happened, what is safe, what to
 /// do (design.md 2.4, S3 and S4). The core decides what went wrong; this
 /// only words it.
@@ -129,31 +141,22 @@ enum SetupWords {
         }
     }
 
-    /// Why the key can't set up a store. A missing decryption or SSH key
-    /// reads as the key sheet says it.
+    /// Why the key can't set up a store.
     static func unusableKey(_ reason: UnusableKeyReason) -> SetupProblem {
-        let why: String
         switch reason {
-        case .noDecryptionKey, .noAuthenticationKey:
-            let words = KeyErrorWords(
-                reason == .noDecryptionKey ? .NoDecryptionKey : .NoAuthenticationKey, entry: StoreWords.asEntry,
-                table: .app)
-            return SetupProblem(problem: words.problem, nextStep: words.nextStep)
-        case .authenticationKeyNotEd25519(let algorithm):
-            let words = KeyErrorWords(
-                .AuthenticationKeyNotEd25519(algorithm: algorithm), entry: StoreWords.asEntry, table: .app)
+        case .key(let error):
+            let words = KeyErrorWords(error, entry: StoreWords.asEntry, table: .setup)
             return SetupProblem(problem: words.problem, nextStep: words.nextStep)
         case .pinKdfUnsupported(let detail):
             return SetupProblem(
                 problem: "paw doesn't support this key's PIN setting yet",
                 nextStep: "It has KDF turned on. No PIN try was used.",
                 details: detail.map { [$0] } ?? [])
-        case .notTheKeyRead:
-            why = "This is not the key read at the start of setup; plug that one in."
         case .cardKeyMismatch:
-            why = "The key read from the card does not match its fingerprint."
+            return SetupProblem(
+                problem: "This key can't be used",
+                nextStep: "The key read from the card does not match its fingerprint.")
         }
-        return SetupProblem(problem: "This key can't be used", nextStep: why)
     }
 
     /// Forgetting the server's key didn't happen: `detail` says why.

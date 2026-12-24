@@ -85,6 +85,27 @@ final class SharedWordsTests: XCTestCase {
                 + "Plug that one in and try again. No PIN try was used.")
     }
 
+    func testAnotherKeyDuringSetupIsNotSaidToBeTheStores() {
+        let presented = KeyIdentity(ident: "0006:12345678", decryptionFingerprint: nil, authenticationFingerprint: nil)
+        let first = KeyIdentity(ident: "0006:87654321", decryptionFingerprint: nil, authenticationFingerprint: nil)
+        let words = KeyErrorWords.Context(entry: "x", table: .setup)
+            .words(.DifferentKey(mismatch: KeyMismatch(enrolled: first, presented: presented)))
+        XCTAssertEqual(words.problem, "This isn't the key you started setup with")
+        XCTAssertEqual(
+            words.nextStep,
+            "This key: serial 12 345 678. The first key: serial 87 654 321. "
+                + "Plug that one in and try again. No PIN try was used.")
+    }
+
+    func testAKeySetupCannotUseReadsAsTheKeySheetSaysIt() {
+        for error in [KeyError.NoDecryptionKey, .NoAuthenticationKey, .AuthenticationKeyNotEd25519(algorithm: "RSA")] {
+            let words = KeyErrorWords(error, entry: "x", table: .app)
+            XCTAssertEqual(
+                SetupWords.unusableKey(.key(error: error)),
+                SetupProblem(problem: words.problem, nextStep: words.nextStep))
+        }
+    }
+
     func testABusyStoreIsSaidAsBusyAndNotAsADamagedFile() {
         for table in [WordTable.app, .autoFill] {
             XCTAssertEqual(

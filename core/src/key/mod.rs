@@ -104,8 +104,9 @@ pub enum KeyError {
     /// Found before the PIN or a touch was asked for.
     #[error("not for this key: {recipients:?}")]
     NotForThisKey { recipients: Vec<crate::recipients::Recipient> },
-    /// The key plugged in is not the one the store was set up with. Found
-    /// before any PIN reached it.
+    /// The key plugged in is not the one the store was set up with or,
+    /// during setup, not the one setup read first. Found before any PIN
+    /// reached it.
     #[error("{}", enrolment::mismatch_message(.mismatch))]
     DifferentKey { mismatch: Box<KeyMismatch> },
     #[error("this key has no decryption key")]
