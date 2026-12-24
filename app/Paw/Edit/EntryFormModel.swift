@@ -83,7 +83,7 @@ final class EntryFormModel {
     /// The generator's options. Length and the two switches are the ones
     /// offered; the rest stay as the core's default policy has them.
     var policy: PasswordPolicy = defaultPasswordPolicy()
-    /// The last password the generator made, while it is what the field holds.
+    /// The last password the generator made.
     private(set) var generated: String?
 
     private(set) var problems: [DraftProblem] = []
@@ -107,8 +107,8 @@ final class EntryFormModel {
     @ObservationIgnored private var openableTask: Task<Void, Never>?
     @ObservationIgnored private var draft: EntryDraft?
     @ObservationIgnored private var original = Original()
-    /// Setters already called on the draft, so a value changed back is
-    /// set back too.
+    /// Fields the draft holds a value for, so a value changed back is set
+    /// back too.
     @ObservationIgnored private var applied: Set<Field> = []
     @ObservationIgnored private var appliedFieldKeys: Set<String> = []
     /// The extra fields' keys as opened, lower-cased.
@@ -244,6 +244,7 @@ final class EntryFormModel {
             generated = made
             showsPassword = true
             touched.insert(.password)
+            applied.insert(.password)
             changed()
         } catch let error as WriteError {
             saveProblem = editProblem(error, folder: effectiveFolder)
@@ -300,9 +301,7 @@ final class EntryFormModel {
         setIfChanged(.username, username, original.username) { draft.setUsername(username: $0) }
         setIfChanged(.website, website, original.website) { draft.setUrl(url: $0) }
         setIfChanged(.notes, notes, original.notes) { draft.setNotes(notes: $0) }
-        if password != generated {
-            setIfChanged(.password, password, original.password) { draft.setPassword(password: $0) }
-        }
+        setIfChanged(.password, password, original.password) { draft.setPassword(password: $0) }
         applyFields(to: draft)
         // One slot in the draft, replaced each time: a blank setup key
         // leaves the line as it was.
