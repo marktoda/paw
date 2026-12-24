@@ -92,11 +92,13 @@ final class StoreEdits {
     /// `false` if the form refused or said why not.
     func save(_ form: EntryFormModel) -> Bool {
         guard let saved = BackgroundTime.run("Save", { form.save(copies: copies.cache) }) else { return false }
-        let renamed = saved.previous.map { StoreChange.Renamed(from: $0, to: saved.entry) }
-        live.announce(.wrote(entries: [saved.previous, saved.entry].compactMap { $0 }, renamed: renamed))
+        // Before the change is announced: that closes an open entry whose
+        // copy is not under its name any more, as after a rename.
         if case .edit(let id, _) = form.purpose {
             requests.send(.saved(sessionID: id, saved))
         }
+        let renamed = saved.previous.map { StoreChange.Renamed(from: $0, to: saved.entry) }
+        live.announce(.wrote(entries: [saved.previous, saved.entry].compactMap { $0 }, renamed: renamed))
         requests.send(.toast(saved.commits.isEmpty ? "Nothing changed." : "Saved. Not sent yet."))
         if let notice = followUpNotice(saved.followUpFailures) {
             requests.send(.notice(notice))
