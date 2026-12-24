@@ -453,7 +453,7 @@ private struct KeyNotAcceptedScreen: View {
                 .foregroundStyle(PawColor.label)
                 .labelStyle(.titleAndIcon)
             }
-            if host == "github.com", let url = URL(string: "https://github.com/settings/ssh/new") {
+            if model.onGitHub, let url = URL(string: "https://github.com/settings/ssh/new") {
                 Link(destination: url) {
                     Label("Open GitHub settings", systemImage: "arrow.up.right")
                         .font(PawFont.subheadline.weight(.semibold))
