@@ -43,6 +43,46 @@ final class GitHubAccessTests: XCTestCase {
             core: github.openAccount(stateDir: stateDir.path, vault: SimTokenVault().asVault()), hosts: { _ in false })
         XCTAssertFalse(access.signedIn)
 
+        try await signInAndChoose(access)
+
+        let out = try await call(access, "the sign-out") { try $0.signOut(revoke: false) }
+        XCTAssertFalse(out.signedIn)
+        XCTAssertEqual(out.linked, "mira/password-store", "Signing out keeps the chosen repository")
+        _ = fixture
+    }
+
+    func testWhatTheBackgroundLeftNeverAsksForTheKeyByItself() async throws {
+        let fixture = try Fixture(writable: true)
+        let session = fixture.model.storeSession
+        let host = try XCTUnwrap(SimRemoteHandle.shared.host)
+        let github = try SimGitHub.start(remote: host, repository: "mira/password-store")
+        let access = GitHubAccess(
+            core: github.openAccount(stateDir: try XCTUnwrap(session.stateDir), vault: SimTokenVault().asVault()),
+            hosts: { _ in true })
+        try await signInAndChoose(access)
+        let sync = SyncModel(
+            sync: try XCTUnwrap(session.syncing).sync, live: session.live, requests: session.requests,
+            keyTasks: session.keyTasks, copies: session.copies, gitHub: access)
+        XCTAssertTrue(sync.checksWithSignIn)
+
+        github.revokeAuthorisation()
+        defer { BackgroundRefresh.forgetLastRun() }
+        BackgroundRefresh.record(
+            BackgroundRun(record: .init(at: Date(), outcome: .paused), changed: false, needsLook: true))
+        sync.cameForward()
+        XCTAssertEqual(sync.running, .refresh)
+        await waitFor("the check to end", timeout: 30) { sync.running == nil }
+        XCTAssertNil(sync.sheet, "The key is asked for only after a tap")
+        XCTAssertEqual(sync.failure?.during, .refresh)
+        XCTAssertEqual(sync.pillState, .failed("Not checked"))
+
+        sync.retryFailed()
+        XCTAssertEqual(sync.sheet?.mode, .key(kind: .refresh))
+        sync.cancelSheet()
+    }
+
+    /// Signs in to the simulated GitHub and chooses its store.
+    private func signInAndChoose(_ access: GitHubAccess) async throws {
         let code = try await call(access, "a code") { try $0.startSignIn() }
         let signIn = try XCTUnwrap(code.result).get()
         let polled = Answer<SignInState>()
@@ -58,10 +98,5 @@ final class GitHubAccessTests: XCTestCase {
         _ = try await call(access, "the list") { try $0.repositories() }
         let chosen = try await call(access, "the store chosen") { try $0.selectRepository(fullName: "mira/password-store") }
         XCTAssertEqual(chosen.linked, "mira/password-store")
-
-        let out = try await call(access, "the sign-out") { try $0.signOut(revoke: false) }
-        XCTAssertFalse(out.signedIn)
-        XCTAssertEqual(out.linked, "mira/password-store", "Signing out keeps the chosen repository")
-        _ = fixture
     }
 }

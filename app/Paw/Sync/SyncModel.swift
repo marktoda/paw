@@ -249,29 +249,34 @@ final class SyncModel {
 
     /// What a sync that went through brought back, said on the pill, the
     /// status page and the card on Home. `true` if it needs looking at.
-    private func absorb(_ report: SyncReport?, kind: SyncKind) -> Bool {
+    private func absorb(_ report: SyncReport, kind: SyncKind) -> Bool {
         lastLeft = []
-        let now = Date()
-        lastChecked = now
-        LastChecked.record(now, repoDir: live.repoDir)
-        var needsLook = false
-        var waiting = false
-        if let report {
-            switch report.state {
-            case .remoteReplaced(let found):
-                replaced = found
-                needsLook = true
-            case .waiting:
-                waiting = true
-            case .upToDate:
-                replaced = nil
-                if kind == .send, report.pushed > 0 {
-                    requests.send(.toast("Sent"))
-                }
-            }
+        LastChecked.record(Date(), repoDir: live.repoDir)
+        if case .remoteReplaced(let found) = report.state {
+            gotThrough(replaced: found)
+        } else {
+            gotThrough(replaced: nil)
         }
-        live.announce(.synced(report?.integration, replaced: false))
-        return needsLook || (waiting && kind == .send && !heldBack.isEmpty)
+        if kind == .send, report.pushed > 0 {
+            requests.send(.toast("Sent"))
+        }
+        live.announce(.synced(report.integration, replaced: false))
+        return switch report.state {
+        case .remoteReplaced: true
+        case .waiting: kind == .send && !heldBack.isEmpty
+        case .upToDate: false
+        }
+    }
+
+    /// The check `LastChecked` holds reached the server, in front or in the
+    /// background, and found its history replaced or not. A check that
+    /// failed before it no longer matters; a failed send still does.
+    private func gotThrough(replaced: Replaced?) {
+        lastChecked = LastChecked.read(repoDir: live.repoDir)
+        self.replaced = replaced
+        if let failure, failure.during == .refresh, let lastChecked, failure.at < lastChecked {
+            self.failure = nil
+        }
     }
 
     /// A re-encrypt that ran to the end. Always back to the status page
@@ -298,8 +303,10 @@ final class SyncModel {
         // is refused or held back may differ.
         let ranSince = run != backgroundRun
         backgroundRun = run
-        if let seen = LastChecked.read(repoDir: live.repoDir) {
-            lastChecked = seen
+        // The background records only a check that brought the store level
+        // with the server, never one that found its history replaced.
+        if LastChecked.read(repoDir: live.repoDir) != lastChecked {
+            gotThrough(replaced: nil)
         }
         guard running == nil, !accepting else { return }
         let pending = BackgroundRefresh.takePending()
@@ -315,11 +322,11 @@ final class SyncModel {
     /// check found something only the person can decide (two versions
     /// kept, a delete that didn't happen, a changed list of keys). With the
     /// sign-in, no key, it is checked for again, so it comes up as a check
-    /// from the pill would bring it up. Without the sign-in it waits for
-    /// a tap.
+    /// from the pill would bring it up. Without the sign-in, or if it has
+    /// ended, it waits for a tap: the key is never asked for by itself.
     private func checkWhatTheBackgroundLeft() {
         if checksWithSignIn {
-            checkWithSignIn()
+            checkWithSignIn(orWithKey: false)
         }
     }
 
@@ -350,25 +357,24 @@ final class SyncModel {
         if checkNeedsKey {
             start(.refresh)
         } else {
-            checkWithSignIn()
+            checkWithSignIn(orWithKey: true)
         }
     }
 
     /// Fetches over HTTPS with the sign-in and integrates as the key's
     /// check does, with no key sheet. Sends nothing. If the sign-in has
-    /// ended, the check goes on with the key, and the key sheet says why.
-    private func checkWithSignIn() {
+    /// ended, the check goes on with the key when `orWithKey`, and the key
+    /// sheet says why; otherwise it has failed.
+    private func checkWithSignIn(orWithKey: Bool) {
         guard running == nil, !accepting, let gitHub else { return }
-        failure = nil
-        running = .refresh
-        progress = nil
+        taskStarting(.refresh)
         keyPathNote = nil
         gitHub.run({ try $0.refreshStore() }) { [weak self] checked in
-            self?.checkedWithSignIn(checked)
+            self?.checkedWithSignIn(checked, orWithKey: orWithKey)
         }
     }
 
-    private func checkedWithSignIn(_ result: Result<SyncReport, Error>) {
+    private func checkedWithSignIn(_ result: Result<SyncReport, Error>, orWithKey: Bool) {
         running = nil
         switch result {
         case .success(let report):
@@ -377,7 +383,7 @@ final class SyncModel {
                 statusUp = true
             }
         case .failure(let error):
-            if case .Fault(.remote(let failure))? = error as? SyncError, signInEnded(failure) {
+            if orWithKey, case .Fault(.remote(let failure))? = error as? SyncError, signInEnded(failure) {
                 start(.refresh)
                 keyPathNote = "Your GitHub sign-in ended, so this check uses your key."
                 return
@@ -485,11 +491,8 @@ extension SyncModel {
                 ? "Connecting to \(host)\u{2026}" : kind.working(unpushed: unpushed)
             return (message, progress.map(\.counted))
         } done: { [weak self] outcome in
-            guard let self else { return false }
-            if case .synced(let report) = outcome {
-                return absorb(report, kind: kind)
-            }
-            return absorb(nil, kind: kind)
+            guard let self, case .synced(let report) = outcome else { return false }
+            return absorb(report, kind: kind)
         }
         job.stageShown = { [weak self] stage in
             if stage == .touch {

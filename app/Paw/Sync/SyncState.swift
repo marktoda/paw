@@ -16,7 +16,9 @@ struct SyncFailure: Equatable {
     enum Kind: Equatable {
         /// No network, or the host can't be reached. Not an error to scold.
         case offline
-        case hostKeyChanged
+        /// `bundled`: paw ships with the host's keys, so Settings can't
+        /// forget them.
+        case hostKeyChanged(bundled: Bool)
         case keyNotAccepted
         /// A rule on the server refused the update.
         case pushRefused
@@ -37,6 +39,7 @@ struct SyncFailure: Equatable {
     /// Raw text from the host or the library, under "Details".
     var details: [String] = []
     let pill: String
+    let at = Date()
 
     /// The step the inline row offers after it.
     enum Step: Equatable {
@@ -47,7 +50,7 @@ struct SyncFailure: Equatable {
     /// `nil` after a cancel, which offers nothing.
     var step: Step? {
         switch kind {
-        case .hostKeyChanged: .openSettings
+        case .hostKeyChanged(bundled: false): .openSettings
         case .cancelled: nil
         default: .tryAgain
         }
@@ -172,7 +175,6 @@ struct SyncSummary: Identifiable, Equatable {
     }
 
     var isEmpty: Bool {
-        entryCount == 0 && keptBoth.isEmpty && keptLocal.isEmpty && droppedDeletes.isEmpty
-            && recipientsChanged.isEmpty
+        entryCount == 0 && !needsALook
     }
 }

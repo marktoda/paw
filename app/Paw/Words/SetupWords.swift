@@ -73,16 +73,10 @@ enum SetupWords {
     /// its own for, the person may say they expected it.
     static func hostKeyChanged(host: String, expected: [String], presented: String,
                                        bundled: Bool) -> SetupProblem {
-        let warning = "This can mean someone is intercepting the connection. Nothing was sent."
-        let advice: String
-        if bundled {
-            advice = "\(host)'s real keys are built into paw, so this isn't \(host). Try another network."
-        } else {
-            advice = "If the server's admin confirms the change, tap I expected this change."
-        }
         var words = SetupProblem(
             problem: hostIdentityChanged(host),
-            nextStep: "\(warning) \(advice)",
+            nextStep: HostKeyWords.changed(
+                host: host, bundled: bundled, forgetting: "tap I expected this change"),
             details: expected.map(HostKeyWords.expected) + [HostKeyWords.presented(presented)],
             action: .startOver, actionTitle: "Start setup again")
         if !bundled {

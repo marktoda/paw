@@ -104,11 +104,11 @@ extension SyncFailure {
             nextStep = sentences("Check your connection.", waiting)
             details = [message]
             pill = "Offline"
-        case .hostKeyChanged(let host, let expected, let presented, _):
-            self.kind = .hostKeyChanged
+        case .hostKeyChanged(let host, let expected, let presented, let bundled):
+            self.kind = .hostKeyChanged(bundled: bundled)
             problem = hostIdentityChanged(host)
-            nextStep = "Sync is stopped and nothing was sent. If the server's admin confirms the change, "
-                + "remove the store in Settings and set it up again."
+            nextStep = HostKeyWords.changed(
+                host: host, bundled: bundled, forgetting: "tap Forget server key in Settings")
             details = [HostKeyWords.expected(expected.joined(separator: " or ")), HostKeyWords.presented(presented)]
             pill = "Sync stopped \u{00B7} Review"
         case .keyNotAccepted:

@@ -10,12 +10,9 @@ extension QueueItem {
         case .edited: return "Edited \(name)"
         case .deleted: return "Deleted \(name)"
         case .renamed:
+            if let moved { return "Moved \(name) to \(moved.to)" }
             guard let previous else { return "Renamed \(name)" }
-            let before = EntryRef(path: previous)
-            let after = EntryRef(path: entry)
-            return before.folder == after.folder
-                ? "Renamed \(before.name) to \(after.name)"
-                : "Moved \(after.name) to \(after.folder.isEmpty ? "the top" : after.folder)"
+            return "Renamed \(EntryRef(path: previous).name) to \(name)"
         }
     }
 
@@ -26,8 +23,19 @@ extension QueueItem {
         case .added: return "\(name) is removed from this \(Device.name)."
         case .edited: return "\(name) goes back to how it was."
         case .deleted: return "\(name) comes back."
-        case .renamed: return "\(name) gets its old name back."
+        case .renamed:
+            if let moved { return "\(name) moves back to \(moved.from)." }
+            return "\(name) gets its old name back."
         }
+    }
+
+    /// The folders a rename moved the entry between; `nil` if it stayed.
+    private var moved: (from: String, to: String)? {
+        guard let previous else { return nil }
+        let from = EntryRef(path: previous).folder
+        let to = EntryRef(path: entry).folder
+        let words = { (folder: String) in folder.isEmpty ? "the top" : folder }
+        return from == to ? nil : (words(from), words(to))
     }
 }
 

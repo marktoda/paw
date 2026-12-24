@@ -148,6 +148,84 @@ final class SyncModelTests: XCTestCase {
         let web = try model.storeSession.live.listing("web").get().entries.map(\.path)
         XCTAssertTrue(web.contains("web/forum.example"), "The list reads the store again")
     }
+
+    func testAHistoryPutBackUnpausesSyncWithAChangeWaiting() async throws {
+        let fixture = try Fixture(writable: true)
+        let sync = try syncModel(fixture)
+        try addToHost("README")
+        sync.check()
+        await passPin(sync)
+        await waitForTheEnd(sync)
+        try await fixture.add("waiting.example", folder: "web")
+
+        try replaceHost(fixture, adding: "OTHER")
+        sync.check()
+        await waitFor("the replaced history", timeout: 30) { sync.running == nil && sync.replaced != nil }
+        XCTAssertFalse(sync.canSend)
+
+        try replaceHost(fixture, adding: "README")
+        sync.check()
+        await waitForTheEnd(sync)
+        XCTAssertNil(sync.failure)
+        XCTAssertNil(sync.replaced)
+        XCTAssertTrue(sync.canSend)
+        XCTAssertEqual(sync.pillState, .notSent(checked: sync.lastChecked))
+    }
+
+    func testABackgroundCheckThatGotThroughClearsAnOlderFailedCheck() async throws {
+        let fixture = try Fixture(writable: true)
+        let sync = try syncModel(fixture)
+        let host = try XCTUnwrap(SimRemoteHandle.shared.host)
+        host.setRepositoryNotFound(notFound: true)
+        sync.check()
+        await passPin(sync)
+        await waitForTheEnd(sync)
+        XCTAssertEqual(sync.failure?.kind, .repositoryGone)
+
+        LastChecked.record(Date(timeIntervalSinceNow: -3_600), repoDir: fixture.model.storeSession.live.repoDir)
+        sync.cameForward()
+        XCTAssertEqual(sync.failure?.kind, .repositoryGone, "That check came before the failure")
+
+        LastChecked.record(Date(), repoDir: fixture.model.storeSession.live.repoDir)
+        sync.cameForward()
+        XCTAssertNil(sync.failure)
+        XCTAssertEqual(sync.pillState, .upToDate(checked: try XCTUnwrap(sync.lastChecked)))
+    }
+
+    func testABackgroundCheckLeavesAFailedSendOnThePill() async throws {
+        let fixture = try Fixture(writable: true)
+        let sync = try syncModel(fixture)
+        SimRemoteHandle.shared.setRefusesPushes(true)
+        defer { SimRemoteHandle.shared.setRefusesPushes(false) }
+        try await fixture.add("refused.example", folder: "web")
+        sync.start(.send)
+        await passPin(sync)
+        await waitForTheEnd(sync)
+
+        LastChecked.record(Date(), repoDir: fixture.model.storeSession.live.repoDir)
+        sync.cameForward()
+        XCTAssertEqual(sync.failure?.kind, .pushRefused)
+    }
+
+    /// Commits a file named `name` to the git host. Commit times there are
+    /// fixed, so the same files make the same history.
+    private func addToHost(_ name: String) throws {
+        let host = try XCTUnwrap(SimRemoteHandle.shared.host)
+        _ = try host.commitFile(path: name, contents: Data("\(name)\n".utf8), message: "Add \(name).")
+    }
+
+    /// Serves another history on the git host's port: the fixture store and
+    /// the file `name`.
+    private func replaceHost(_ fixture: Fixture, adding name: String) throws {
+        let sim = SimRemoteHandle.shared
+        let port = try XCTUnwrap(sim.host?.port())
+        // The host lets its port go once nothing holds it.
+        sim.register(try SimRemote.start(key: fixture.key), key: fixture.key)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        sim.register(try SimRemote.serve(key: fixture.key, dir: dir.path, port: port), key: fixture.key)
+        try addToHost(name)
+    }
 }
 
 private extension SyncModel {

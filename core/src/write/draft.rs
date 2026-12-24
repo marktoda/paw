@@ -250,7 +250,12 @@ impl Draft {
         self.folder = folder.trim_matches('/').to_owned();
     }
 
+    /// Text the draft already holds changes nothing: a generated password
+    /// given back as it is still counts as generated.
     pub fn set_password(&mut self, password: &str) {
+        if self.password.as_deref().is_some_and(|held| held == password) {
+            return;
+        }
         self.password = Some(Zeroizing::new(password.to_owned()));
         self.generated = false;
     }

@@ -1,18 +1,40 @@
 #!/usr/bin/env bash
 # Prints, one per line, the xcodebuild test identifier of each test name
-# given (`Class` or `Class/test`): a class that some file in app/PawTests
-# declares as `class <Class>: XCTestCase` is a unit test, any other is a UI
-# test (app/PawUITests). "PawTests" names every unit test.
+# given (`Class` or `Class/test`), found where it is declared: a unit test in
+# app/PawTests or a UI test in app/PawUITests. "PawTests" names every unit
+# test. If neither declares a name, it is named on stderr and the exit status
+# is 1: xcodebuild would run nothing for it and pass.
 # Usage: test-id.sh NAME...
 set -euo pipefail
-tests="$(cd "$(dirname "$0")/../app/PawTests" && pwd)"
+app="$(cd "$(dirname "$0")/../app" && pwd)"
+
+# Every `Class` and `Class/test` declared in app/$1 by classes of type $2.
+declared() {
+  awk -v base="$2" '
+    /^(final )?class [A-Za-z0-9_]+: / {
+      sub(/^final /, ""); class = $3 == base ? substr($2, 1, length($2) - 1) : ""
+      if (class) print class
+    }
+    /^}/ { class = "" }
+    class && /^    func test[A-Za-z0-9_]*\(\)/ { sub(/\(.*/, "", $2); print class "/" $2 }
+  ' "$app/$1"/*.swift
+}
+unit="$(declared PawTests XCTestCase)"
+ui="$(declared PawUITests PawUITestCase)"
+
+ids=()
+unknown=0
 for name in "$@"; do
-  class="${name%%/*}"
   if [ "$name" = PawTests ]; then
-    echo PawTests
-  elif grep -qE "^(final )?class $class: XCTestCase" "$tests"/*.swift; then
-    echo "PawTests/$name"
+    ids+=(PawTests)
+  elif grep -qxF -- "$name" <<<"$unit"; then
+    ids+=("PawTests/$name")
+  elif grep -qxF -- "$name" <<<"$ui"; then
+    ids+=("PawUITests/$name")
   else
-    echo "PawUITests/$name"
+    echo "test-id: no test named $name in app/PawTests or app/PawUITests" >&2
+    unknown=1
   fi
 done
+[ "$unknown" = 0 ] || exit 1
+[ ${#ids[@]} -eq 0 ] || printf '%s\n' "${ids[@]}"

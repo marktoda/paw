@@ -49,7 +49,12 @@ struct BackgroundRun {
 /// next open, where a check with the sign-in shows it as usual.
 /// iOS decides when it runs, if at all.
 enum BackgroundRefresh {
-    static let identifier = "com.marktoda.paw.refresh"
+    /// The one task `app/project.yml` permits. iOS refuses any other.
+    private static let identifier: String = {
+        let permitted = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String]
+        guard let identifier = permitted?.first else { fatalError("Info.plist permits no background task") }
+        return identifier
+    }()
     /// iOS gives a refresh task about 30 seconds; the core stops by this.
     static let budgetSeconds: UInt32 = 25
     static let interval: TimeInterval = 3_600
@@ -199,7 +204,7 @@ enum BackgroundRefresh {
         return BackgroundRun(record: .init(at: at, outcome: outcome), changed: changed, needsLook: needsLook)
     }
 
-    private static func record(_ run: BackgroundRun) {
+    static func record(_ run: BackgroundRun) {
         let defaults = UserDefaults.standard
         defaults.set(run.record.at.timeIntervalSince1970, forKey: atKey)
         defaults.set(run.outcome.rawValue, forKey: resultKey)

@@ -174,6 +174,16 @@ enum HostKeyWords {
     static func presented(_ key: String) -> String {
         "It presented \(key)"
     }
+
+    /// Under `hostIdentityChanged`: what it can mean, and what to do. Only a
+    /// key the person trusted can be given up, by `forgetting`; a bundled
+    /// host's can't.
+    static func changed(host: String, bundled: Bool, forgetting: String) -> String {
+        let advice = bundled
+            ? "\(host)'s real keys are built into paw, so this isn't \(host). Try another network."
+            : "If the server's admin confirms the new fingerprint, \(forgetting)."
+        return "This can mean someone is intercepting the connection. Nothing was sent. \(advice)"
+    }
 }
 
 /// Why a host's key can't be forgotten or replaced: paw ships with it.

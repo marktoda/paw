@@ -228,9 +228,8 @@ struct SyncSummarySection: View {
     }
 
     private func endedCopiesSentence(_ paths: [String]) -> String {
-        let names = paths.map { EntryRef(path: $0).name }
-        let list = names.count == 1 ? names[0] : names.dropLast().joined(separator: ", ") + " and " + (names.last ?? "")
-        return names.count == 1
+        let list = listed(paths.map { EntryRef(path: $0).name })
+        return paths.count == 1
             ? "\(list) changed, so it needs your key again."
             : "\(list) changed, so they need your key again."
     }

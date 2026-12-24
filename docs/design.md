@@ -145,7 +145,7 @@ A server that accepts the key but not the repository is caught at S3. russh send
 | Repo missing | "No store at that address." / "The server says you/password-store doesn't exist, or this key can't see it." |
 | Offline or DNS | "Can't reach github.com." / "Check your connection and try again." |
 | Not a pass store | "That repository isn't a pass store." / "It has no .gpg-id file at the top." |
-| Host key changed | "The server's identity changed." / "This can mean someone is intercepting the connection. Nothing was sent." Old and new fingerprints. "If the server's admin confirms the change, go to Settings › Store › Forget server key." **Stop** |
+| Host key changed | "The server's identity changed." / "This can mean someone is intercepting the connection. Nothing was sent." Old and new fingerprints. "If the server's admin confirms the new fingerprint, tap I expected this change." **Start setup again**, **I expected this change** (not for a bundled host: "github.com's real keys are built into paw, so this isn't github.com. Try another network.") |
 | Empty repo | "That store is empty." **Continue anyway** |
 
 **S4 Check.** Headline "Check that your key opens it". Body: "paw will open one entry to be sure. It won't show or keep the password." The core picks the first entry whose recipient key ID matches the key's decryption key. `KeySheet` titled "Check your key" goes straight to Touch.
@@ -326,7 +326,7 @@ These rows are informational and dismissible. Sync is never blocked and nothing 
 | Device key refused | Attention row | "Background updates stopped." / "The server no longer accepts this iPhone's key." **Fix** opens the background-updates screen |
 | YubiKey refused on push | Key sheet, before PIN or touch | "The server didn't accept this key." / "Your changes are still waiting on this iPhone." **Copy SSH key**, **Try again** |
 | Push refused by a server rule | Key sheet | "The server refused the changes." / server message under Details |
-| Host key changed | Attention row or sheet | "The server's identity changed." / "paw stopped syncing to be safe. If the server's admin confirms the change, go to Settings › Store › Forget server key." Old and new fingerprints |
+| Host key changed | Attention row or sheet | "The server's identity changed." / "This can mean someone is intercepting the connection. Nothing was sent. If the server's admin confirms the new fingerprint, tap Forget server key in Settings." **Open Settings**; for a bundled host the words of S3 and **Try again**. Old and new fingerprints |
 
 The only way past a host key change is Settings › Store › "Forget server key", a separate deliberate act. A bundled host's key cannot be forgotten; a change there waits for an app update (5.3).
 
@@ -347,7 +347,7 @@ Known limit: hosts that serve many tenants but that the public suffix list does 
 A name fits lookalikes (`bankofamerica.co`), so paw keeps, per entry, the registrable domains it has filled on after the person confirmed (`site-pairings.json` in the state directory: not in the repository, not synced, removed with the store, bounded to 300 entries of 4 domains). In the list:
 - Paired with this domain: under "For <site>", fills without asking, published above the keyboard for that domain only.
 - Not yet paired: under "Might be for this site", below. Picking it asks once, in plain colours: "Use bankofamerica on bankofamerica.com?" / "First time on this site. Check the address is right." The pairing is kept only after the fill succeeds; then it fills without asking.
-- Paired only with other domains of that name (a lookalike): not listed; found by search, it asks in red: "Use bankofamerica on bankofamerica.co?" / "Used before on bankofamerica.com." **Fill** fills once and never pairs (the core refuses), so it warns every time. Trusting a second domain of one name means clearing the entry's pairings, which has no screen yet.
+- Paired only with other domains of that name (a lookalike): not listed; found by search, it asks in red: "Use bankofamerica on bankofamerica.co?" / "Used before on bankofamerica.com." **Fill** fills once and never pairs (the core refuses), so it warns every time. Trusting a second domain of one name means removing the entry's sites first, in Settings › Sites used.
 - Another site's password, found by search: "Fill GitHub's password here?" / "This password isn't saved for this site.", with a warning mark. Never paired.
 
 **Confirm screen.** One layout for every case: headline, one line, the site's address in full, then **Cancel** (primary) and **Fill**. Hosts are always shown in the `xn--` form iOS gives, so a lookalike spelling shows. Once opened, an entry whose `url:` line names another registrable domain asks the same way, in red: "Saved for github.com, not example.net", plus "Fill needs your key again." when there is no Face ID copy to fill from.

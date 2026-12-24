@@ -25,15 +25,28 @@ final class SyncWordsTests: XCTestCase {
     }
 
     func testAChangedHostKeyStopsSyncAndPointsToSettings() {
-        let failure = SyncFailure(
-            SyncError.Fault(fault: .remote(failure: .hostKeyChanged(
-                host: "git.example", expected: ["SHA256:aaa", "SHA256:bbb"], presented: "SHA256:ccc", bundled: false))),
-            during: .refresh, unpushed: 0, host: "git.example")
-        XCTAssertEqual(failure.kind, .hostKeyChanged)
+        let failure = changedHostKey("git.example", bundled: false)
+        XCTAssertEqual(failure.kind, .hostKeyChanged(bundled: false))
         XCTAssertEqual(failure.problem, "git.example's identity changed")
         XCTAssertEqual(failure.details, ["Expected SHA256:aaa or SHA256:bbb", "It presented SHA256:ccc"])
         XCTAssertEqual(failure.pill, "Sync stopped \u{00B7} Review")
+        XCTAssertTrue(failure.nextStep.contains("intercepting the connection"), failure.nextStep)
+        XCTAssertTrue(failure.nextStep.contains("tap Forget server key in Settings"), failure.nextStep)
         XCTAssertEqual(failure.step?.title, "Open Settings")
+    }
+
+    func testABundledHostsChangedKeyIsNotSentToSettings() {
+        let failure = changedHostKey("github.com", bundled: true)
+        XCTAssertTrue(failure.nextStep.contains("this isn't github.com. Try another network."), failure.nextStep)
+        XCTAssertFalse(failure.nextStep.contains("Forget"), failure.nextStep)
+        XCTAssertEqual(failure.step?.title, "Try again")
+    }
+
+    private func changedHostKey(_ host: String, bundled: Bool) -> SyncFailure {
+        SyncFailure(
+            SyncError.Fault(fault: .remote(failure: .hostKeyChanged(
+                host: host, expected: ["SHA256:aaa", "SHA256:bbb"], presented: "SHA256:ccc", bundled: bundled))),
+            during: .refresh, unpushed: 0, host: host)
     }
 
     func testARejectedKeySaysWhatWasNotDone() {
@@ -117,6 +130,32 @@ final class SyncWordsTests: XCTestCase {
         XCTAssertEqual(syncAgo(now.addingTimeInterval(-59), now: now), "just now")
         XCTAssertEqual(syncAgo(now.addingTimeInterval(-60), now: now), "1 min ago")
         XCTAssertEqual(syncAgo(now.addingTimeInterval(-3_599), now: now), "59 min ago")
+    }
+
+    // MARK: The unsent changes
+
+    private func renamed(_ previous: String, to entry: String) -> QueueItem {
+        QueueItem(id: "1", kind: .renamed, entry: entry, previous: previous, when: 0)
+    }
+
+    func testARenameAndAMoveSayWhatTheyDidAndWhatDiscardingDoes() {
+        let rename = renamed("work/vpn", to: "work/vpn-old")
+        XCTAssertEqual(rename.title, "Renamed vpn to vpn-old")
+        XCTAssertEqual(rename.discardDetail, "vpn-old gets its old name back.")
+
+        let move = renamed("work/vpn", to: "home/vpn")
+        XCTAssertEqual(move.title, "Moved vpn to home")
+        XCTAssertEqual(move.discardDetail, "vpn moves back to work.")
+
+        let down = renamed("vpn", to: "work/vpn")
+        XCTAssertEqual(down.discardDetail, "vpn moves back to the top.")
+    }
+
+    func testNamesAreListedWithAndBeforeTheLast() {
+        XCTAssertEqual(listed([]), "")
+        XCTAssertEqual(listed(["a"]), "a")
+        XCTAssertEqual(listed(["a", "b"]), "a and b")
+        XCTAssertEqual(listed(["a", "b", "c"]), "a, b and c")
     }
 
     // MARK: What a sync brought in
