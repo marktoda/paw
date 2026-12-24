@@ -47,16 +47,17 @@ pub struct IntegrateReport {
     pub removed: Vec<String>,
 }
 
-impl IntegrateReport {
-    /// Whether it holds something the person has to see, more than which
-    /// entries came in.
-    pub(crate) fn needs_a_look(&self) -> bool {
-        !(self.kept_both.is_empty()
-            && self.kept_local.is_empty()
-            && self.dropped_deletes.is_empty()
-            && self.recipients_changed.is_empty())
-    }
+/// Whether `report` holds something the person has to see, more than which
+/// entries came in.
+#[uniffi::export]
+pub fn report_needs_a_look(report: &IntegrateReport) -> bool {
+    !(report.kept_both.is_empty()
+        && report.kept_local.is_empty()
+        && report.dropped_deletes.is_empty()
+        && report.recipients_changed.is_empty())
+}
 
+impl IntegrateReport {
     fn note(&mut self, notes: ReplayNotes) {
         self.replayed += notes.replayed;
         self.kept_both.extend(notes.kept_both);

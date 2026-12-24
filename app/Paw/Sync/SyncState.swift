@@ -145,9 +145,13 @@ struct SyncSummary: Identifiable, Equatable {
     var recipientsChanged: [String] = []
     /// Entries whose Face ID copy ended because their text changed.
     var endedCopies: [String] = []
+    /// It says more than which entries came in. A background check leaves
+    /// such a sync for the next one in front.
+    let needsALook: Bool
 
     init(origin: Origin, report: IntegrateReport) {
         self.origin = origin
+        needsALook = reportNeedsALook(report: report)
         keptBoth = report.keptBoth
         keptLocal = report.keptLocal
         droppedDeletes = report.droppedDeletes
@@ -168,10 +172,6 @@ struct SyncSummary: Identifiable, Equatable {
 
     var entryCount: Int {
         added.count + changed.count + removed.count
-    }
-
-    var needsALook: Bool {
-        !(keptBoth.isEmpty && keptLocal.isEmpty && droppedDeletes.isEmpty && recipientsChanged.isEmpty)
     }
 
     var isEmpty: Bool {
