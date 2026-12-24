@@ -832,10 +832,6 @@ pub struct SimBystander {
 }
 
 impl SimBystander {
-    pub fn requests(&self) -> Vec<SimHttpRequest> {
-        locked(&self.record).clone()
-    }
-
     pub fn start() -> Result<Arc<Self>, PawError> {
         let record = Arc::new(Mutex::new(Vec::new()));
         let server = Server::start(

@@ -785,11 +785,6 @@ fn a_redirect_to_another_host_is_not_followed_and_carries_no_token() {
     let error = w.account.refresh_store().unwrap_err();
     assert!(error.to_string().contains("another address"), "{error}");
     assert_eq!(elsewhere.request_count(), 0);
-    for request in elsewhere.requests() {
-        for token in w.tokens() {
-            assert!(!request.contains(&token));
-        }
-    }
     assert_eq!(w.head(), head);
 }
 
