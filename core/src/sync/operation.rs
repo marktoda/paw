@@ -148,7 +148,7 @@ fn run_on(
     // transfer run without it; publishing the fetched refs, integrating,
     // counting and checking the waiting changes, and recording a push
     // run with it.
-    let pushing = if send { Some(store.dirs.lock().pushing(crate::lock::SEND_WAIT)?) } else { None };
+    let pushing = if send { Some(store.dirs.pushing(crate::lock::SEND_WAIT)?) } else { None };
     let (mut waiting, mut held) = fetch_and_integrate(connection, store, &mut report, reborrow(&mut progress))?;
     let Some(pushing) = pushing else {
         return Ok(Some(report));

@@ -16,6 +16,7 @@ use paw_core::task::StoreSync;
 use paw_core::key::{KeyError, KeyIdentity, KeyPort, enrolment};
 use paw_core::task::{KeyOutcome, KeyTaskListener, KeyTaskState};
 use paw_core::remote::RemoteFailure;
+use paw_core::sync::hosts::KnownHosts;
 use paw_core::setup::{SetupError, SetupState, UnusableKeyReason};
 use paw_core::sim::copies::SimClock;
 use paw_core::sim::fixture::other_key_fingerprint_hex;
@@ -473,12 +474,12 @@ fn a_bundled_hosts_key_cannot_be_forgotten() {
         w.setup.read_key_from_session(session).unwrap();
         w.setup.set_address(address.into()).unwrap();
         let store = paw_core::lock::StoreDirs::new(w.dir.path());
-        let known = paw_core::sync::hosts::KnownHosts::of(&store);
+        let known = KnownHosts::of(&store);
         let host = if address.contains("ssh.github") { "ssh.github.com" } else { address.split(['@', ':']).nth(1).unwrap() };
         let port = if address.contains(":443") { 443 } else { 22 };
         // Even a key someone managed to save for it beside the bundled ones
         // (paw itself refuses to).
-        assert!(known.add(&store.exclusive().unwrap(), host, port, &support::some_other_host_key()).is_err());
+        assert!(KnownHosts::add(&store.exclusive().unwrap(), host, port, &support::some_other_host_key()).is_err());
         let line = format!("{host} {port} {}\n", support::some_other_host_key());
         std::fs::write(w.dir.path().join(paw_core::files::layout::KNOWN_HOSTS), line).unwrap();
 

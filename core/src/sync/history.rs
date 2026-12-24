@@ -446,7 +446,7 @@ pub(crate) fn move_branch(
     seen: Option<(&str, Oid)>,
     why: &str,
 ) -> Result<(), CheckError> {
-    debug_assert!(held.covers(store.dirs.lock()), "move_branch without its store's lock");
+    debug_assert!(held.covers(&store.dirs), "move_branch without its store's lock");
     let repo = &store.repo;
     let record_seen = || match seen {
         Some((name, tip)) => repo.reference(name, tip, true, why).map(drop),

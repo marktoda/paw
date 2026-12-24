@@ -882,7 +882,7 @@ fn a_store_with_no_chosen_repository_is_not_refreshed() {
 /// No lock is left: the store lock can be taken at once, and git left no
 /// lock file behind.
 fn assert_no_lock_left(w: &World) {
-    let free = paw_core::lock::StoreLock::for_state_dir(w.state_dir()).exclusive_within(Duration::ZERO);
+    let free = paw_core::lock::StoreDirs::new(w.state_dir()).exclusive_within(Duration::ZERO);
     assert!(free.is_ok(), "the store lock is still held");
     drop(free);
     let git = w.repo().join(".git");
@@ -958,7 +958,7 @@ fn a_store_in_use_ends_the_background_run_busy_and_changes_nothing() {
         let state = w.state_dir().to_path_buf();
         let (taken, release) = (taken.0, release.1);
         std::thread::spawn(move || {
-            let held = paw_core::lock::StoreLock::for_state_dir(&state).exclusive().unwrap();
+            let held = paw_core::lock::StoreDirs::new(&state).exclusive().unwrap();
             taken.send(()).unwrap();
             release.recv().unwrap();
             drop(held);

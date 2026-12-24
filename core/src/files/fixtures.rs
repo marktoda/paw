@@ -39,7 +39,7 @@ fn the_enrolled_key() {
 
     let again = state();
     let store = dirs(&again);
-    save_enrolment(&store, &store.exclusive().unwrap(), &key).unwrap();
+    save_enrolment(&store.exclusive().unwrap(), &key).unwrap();
     assert_eq!(get(again.path(), layout::ENROLLED_KEY), bytes.as_bytes());
 }
 
@@ -128,7 +128,7 @@ fn the_github_link() {
 
     let again = state();
     let store = dirs(&again);
-    link.save(&store, &store.exclusive().unwrap()).unwrap();
+    link.save(&store.exclusive().unwrap()).unwrap();
     assert_eq!(get(again.path(), layout::GITHUB_LINK), bytes);
     assert_eq!(GitHubLink::load(&store), Some(link));
 }
@@ -144,7 +144,7 @@ fn the_known_hosts() {
 
     let again = state();
     let store = dirs(&again);
-    KnownHosts::of(&store).add(&store.exclusive().unwrap(), "git.example.com", 22, SSH_KEY).unwrap();
+    KnownHosts::add(&store.exclusive().unwrap(), "git.example.com", 22, SSH_KEY).unwrap();
     assert_eq!(get(again.path(), layout::KNOWN_HOSTS), bytes.as_bytes());
 }
 

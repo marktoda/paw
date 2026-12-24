@@ -289,7 +289,7 @@ impl Keyring {
     }
 
     fn save(&self, held: &Exclusive) -> Result<(), Fault> {
-        debug_assert!(held.covers(self.store.lock()), "the keyring changed without its store's lock");
+        debug_assert!(held.covers(&self.store), "the keyring changed without its store's lock");
         let mut text = format!("{HEADER}\n");
         for key in &self.keys {
             text.push_str(&format!("key {} card - - - - {}\n", key.fingerprint, B64.encode(key_bytes(&key.key)?)));

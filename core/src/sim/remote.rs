@@ -1072,7 +1072,7 @@ pub mod steps {
         store: &StoreDirs,
         record_wait: std::time::Duration,
     ) -> Result<(), sync::PushError> {
-        let pushing = store.lock().pushing(crate::lock::SEND_WAIT)?;
+        let pushing = store.pushing(crate::lock::SEND_WAIT)?;
         let store = OpenStore::open(store)?;
         let held = store.dirs.exclusive()?;
         sync::push_tip(connection, &store, held, &pushing, record_wait)

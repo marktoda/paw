@@ -379,8 +379,8 @@ pub struct SetupFlow {
     unconfirmed: Option<(StoreAddress, PresentedHostKey)>,
 }
 
-fn remove_dir(path: &Path, _held: &crate::lock::Exclusive) -> Result<(), SetupError> {
-    match std::fs::remove_dir_all(path) {
+fn remove_repo(held: &crate::lock::Exclusive) -> Result<(), SetupError> {
+    match std::fs::remove_dir_all(held.store().repo_dir()) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(failed(format!("could not remove the unfinished download: {e}"))),
@@ -427,7 +427,7 @@ impl SetupFlow {
     }
 
     fn restart_download(&mut self, reached: Reached) -> Result<(), SetupError> {
-        remove_dir(self.store.repo_dir(), &self.exclusive()?)?;
+        remove_repo(&self.exclusive()?)?;
         self.go(Saved::NeedPin(reached)).map(drop)
     }
 
@@ -571,7 +571,7 @@ impl SetupFlow {
 
     pub fn forget_host_key(&mut self) -> Result<SetupState, SetupError> {
         let reached = self.reached(&[Step::CheckHost, Step::NeedPin], "forget the host's key")?;
-        self.known_hosts().forget(&self.exclusive()?, &reached.address)?;
+        KnownHosts::forget(&self.exclusive()?, &reached.address)?;
         self.go(Saved::CheckHost(reached))
     }
 
@@ -603,7 +603,7 @@ impl SetupFlow {
     pub(crate) fn begin_download(&mut self) -> Result<(sync::Remote, StoreDirs), SetupError> {
         let reached = self.reached(&[Step::NeedPin], "download")?;
         let remote = self.remote(&reached.address)?;
-        remove_dir(self.store.repo_dir(), &self.exclusive()?)?;
+        remove_repo(&self.exclusive()?)?;
         self.go(Saved::Cloning(reached))?;
         Ok((remote, self.store.clone()))
     }
@@ -636,13 +636,13 @@ impl SetupFlow {
             self.restart_download(reached)?;
             return Err(e);
         }
-        save_address(&self.store, &self.exclusive()?, &reached.address).map_err(failed)?;
+        save_address(&self.exclusive()?, &reached.address).map_err(failed)?;
         self.entries = self.entry_count();
         self.go(Saved::TestDecrypt(reached))
     }
 
     fn wrong_repository(&mut self, reached: Reached, why: SetupError) -> Result<SetupState, SetupError> {
-        remove_dir(self.store.repo_dir(), &self.exclusive()?)?;
+        remove_repo(&self.exclusive()?)?;
         self.go(Saved::Address(reached.key))?;
         Err(why)
     }
@@ -705,7 +705,7 @@ impl SetupFlow {
         let ciphertext = crate::store::read::read_entry(store.repo_dir(), &entry).map_err(SetupError::from)?;
         keyring.bind_card_for_opened_entry(&held, &fingerprint, &entry, &ciphertext).map_err(write_failed)?;
         keyring.accept_all_recipients_at_setup(&held).map_err(write_failed)?;
-        save_enrolment(store, &held, identity).map_err(SetupError::from)?;
+        save_enrolment(&held, identity).map_err(SetupError::from)?;
         drop(held);
         self.go(Saved::Done(reached, entry))
     }
