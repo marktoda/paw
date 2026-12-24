@@ -160,7 +160,6 @@ fn setup_reads_the_key_checks_the_host_downloads_and_opens_one_entry() {
     let SetupState::Address { key } = rig.setup.read_key_from_session(rig.port.session().unwrap()).unwrap() else {
         panic!()
     };
-    assert_eq!(key.ssh_public_key, sim.ssh_public_key());
     assert_eq!(key.authentication_touch, KeyTouch::EachUse);
 
     let state = rig.setup.set_address(address(&server)).unwrap();

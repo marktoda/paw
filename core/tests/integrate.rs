@@ -19,8 +19,7 @@ use paw_core::remote::RemoteFailure;
 use paw_core::sync::operation::SyncState;
 use paw_core::sync::queue;
 use paw_core::sync::{
-    self, ChangeKind, Cloned, Connection, HostKeyPin, IntegrateReport, Integration, KeptBoth,
-    RecipientsChange, SyncError,
+    self, ChangeKind, Cloned, Connection, HostKeyPin, IntegrateReport, Integration, KeptBoth, SyncError,
 };
 use paw_core::lock::StoreDirs;
 use paw_core::write::{Author, WriteStore};
@@ -556,7 +555,7 @@ fn a_replaced_remote_can_be_taken_over_a_commit_paw_did_not_make() {
 }
 
 #[test]
-fn a_change_to_a_gpg_id_is_reported_with_both_versions() {
+fn a_changed_and_an_added_gpg_id_are_reported() {
     let w = world();
     phone_write(&w, "web/mine.gpg", "mine");
     desktop_write(&w, ".gpg-id", "AAAA1111\nBBBB2222 # the backup key\n");
@@ -564,13 +563,7 @@ fn a_change_to_a_gpg_id_is_reported_with_both_versions() {
 
     let report = integrated(&w);
 
-    assert_eq!(
-        report.recipients_changed,
-        [
-            RecipientsChange { path: ".gpg-id".into(), before: vec!["AAAA1111".into()], after: vec!["AAAA1111".into(), "BBBB2222".into()] },
-            RecipientsChange { path: "work/.gpg-id".into(), before: vec![], after: vec!["CCCC3333".into()] },
-        ]
-    );
+    assert_eq!(report.recipients_changed, [".gpg-id", "work/.gpg-id"]);
     // Reported, and integrated all the same.
     assert_eq!(report.replayed, 1);
 }
@@ -583,24 +576,7 @@ fn a_gpg_id_in_a_hidden_folder_is_reported_too() {
     let report = integrated(&w);
 
     // `pass` can keep entries there, though paw does not show them.
-    assert_eq!(
-        report.recipients_changed,
-        [RecipientsChange { path: ".private/.gpg-id".into(), before: vec![], after: vec!["CCCC3333".into()] }]
-    );
-}
-
-#[test]
-fn a_gpg_id_that_is_not_utf8_is_reported_as_far_as_it_reads() {
-    let w = world();
-    std::fs::write(w.desktop.path().join(".gpg-id"), b"AAAA1111\nBBBB\xff2222\n").unwrap();
-    desktop_push(&w, "Edit .gpg-id on the desktop.");
-
-    let report = integrated(&w);
-
-    assert_eq!(
-        report.recipients_changed,
-        [RecipientsChange { path: ".gpg-id".into(), before: vec!["AAAA1111".into()], after: vec!["AAAA1111".into(), "BBBB\u{FFFD}2222".into()] }]
-    );
+    assert_eq!(report.recipients_changed, [".private/.gpg-id"]);
 }
 
 // --- one sync, one login ---------------------------------------------------
@@ -616,7 +592,7 @@ fn a_sync_fetches_replays_and_pushes_with_one_signature() {
     let report = steps::sync(&w.server.remote(), &signer(&w.card), &w.store, true).unwrap();
 
     assert_eq!(report.state, SyncState::UpToDate);
-    assert_eq!((report.integration.replayed, report.pushed, report.retried), (2, 2, false));
+    assert_eq!((report.integration.replayed, report.pushed), (2, 2));
     assert_eq!(w.card.authentication_count() - signatures, 1);
     assert_eq!(w.server.tip(), head(&w));
     assert_eq!(git(&w.server.bare(), &["show", "main:web/theirs.gpg"]), "theirs");
@@ -633,7 +609,7 @@ fn a_sync_whose_push_meets_a_moved_remote_retries_on_the_same_login() {
 
     let report = steps::sync(&w.server.remote(), &signer(&w.card), &w.store, true).unwrap();
 
-    assert!(report.retried);
+    assert_eq!((report.state, report.pushed), (SyncState::UpToDate, 1));
     assert_eq!(w.server.logins() - logins, 1);
     assert_eq!(
         w.server.services().last().unwrap(),

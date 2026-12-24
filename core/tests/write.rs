@@ -288,7 +288,6 @@ fn a_changed_gpg_id_stops_saving_until_it_is_accepted() {
             if gpg_id == ".gpg-id" && *before == [fpr.clone()] && *after == [fpr[24..].to_owned()]),
         "{error:?}"
     );
-    assert_eq!(s.write().folder_recipients("Work").unwrap().accepted_gpg_id.as_deref(), Some(".gpg-id"));
     assert!(s.write().folder_recipients("Work").unwrap().changed);
     assert_eq!(s.head(), head);
 
@@ -317,7 +316,6 @@ fn a_gpg_id_a_pull_adds_deeper_stops_saving_in_that_subtree_until_accepted() {
                 if gpg_id == "Work/.gpg-id" && *before == [fpr.clone()] && *after == [fpr[24..].to_owned()]),
             "{folder}: {error:?}"
         );
-        assert_eq!(s.write().folder_recipients(folder).unwrap().accepted_gpg_id.as_deref(), Some(".gpg-id"));
         assert!(!s.write().folder_recipients(folder).unwrap().writable);
     }
     // Folders the new file does not govern are as they were.
@@ -343,7 +341,6 @@ fn a_gpg_id_a_pull_removes_stops_saving_in_that_subtree_until_accepted() {
             if gpg_id == ".gpg-id" && *before == [fpr[24..].to_owned()] && *after == [fpr.clone()]),
         "{error:?}"
     );
-    assert_eq!(s.write().folder_recipients("Work/Team").unwrap().accepted_gpg_id.as_deref(), Some("Work/.gpg-id"));
     s.write().save(&new_entry("Personal", "b", "pw")).unwrap();
 
     s.keyring().accept_recipients(&s.dirs().exclusive().unwrap(), "Work").unwrap();

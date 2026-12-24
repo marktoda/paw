@@ -37,9 +37,6 @@ pub struct SyncReport {
     pub integration: IntegrateReport,
     /// Local changes the remote now has.
     pub pushed: u32,
-    /// The first push was refused because the remote moved, and it was
-    /// fetched, integrated and pushed again.
-    pub retried: bool,
 }
 
 impl SyncReport {
@@ -48,7 +45,6 @@ impl SyncReport {
             state: SyncState::UpToDate,
             integration: IntegrateReport::default(),
             pushed: 0,
-            retried: false,
         }
     }
 
@@ -175,7 +171,6 @@ fn run_on(
         if stop() {
             return Ok(None);
         }
-        report.retried = true;
         (waiting, held) = fetch_and_integrate(connection, store, &mut report, reborrow(&mut progress))?;
         round += 1;
     }

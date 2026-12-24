@@ -38,7 +38,7 @@ use crate::files::{layout, values};
 use crate::remote::RemoteFailure;
 use crate::lock::{Exclusive, Shared, StoreDirs};
 use crate::sync::address::{StoreAddress, github_repository, saved_address};
-use crate::sync::integrate::{self, IntegrateReport, RecipientsChange, Replaced};
+use crate::sync::integrate::{self, IntegrateReport, Replaced};
 use crate::sync::operation::{SyncReport, SyncState};
 use crate::remote::RefusedPath;
 use crate::sync::{OpenStore, SyncError, TransferProgress};
@@ -111,7 +111,7 @@ pub enum RefreshStep {
 pub enum RefreshDecision {
     /// A `.gpg-id` changed on the server; not integrated in the
     /// background. A foreground refresh brings it in and reports it.
-    RecipientsChanged { changes: Vec<RecipientsChange> },
+    RecipientsChanged { changes: Vec<String> },
     /// The server's tree holds what paw will not check out.
     RefusedRemote { paths: Vec<RefusedPath> },
     /// The server's history was replaced.

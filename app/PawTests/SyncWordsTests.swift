@@ -169,7 +169,7 @@ final class SyncWordsTests: XCTestCase {
     ) -> IntegrateReport {
         IntegrateReport(
             fastForwarded: 1, replayed: 0, keptBoth: keptBoth, keptLocal: keptLocal, droppedDeletes: [],
-            recipientsChanged: recipients.map { RecipientsChange(path: $0, before: [], after: ["ABCD"]) },
+            recipientsChanged: recipients,
             added: added, changed: changed, removed: removed)
     }
 

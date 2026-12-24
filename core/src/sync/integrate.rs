@@ -22,20 +22,7 @@ use super::{OpenStore, SyncError, current_branch, git_err};
 use crate::fault::Fault;
 use crate::files::refs;
 use crate::remote::RefusedPath;
-use crate::store::gpg_id::shown_gpg_id_lines;
 use crate::lock::{Exclusive, Shared, StoreDirs};
-
-/// A `.gpg-id` that differs between the remote tip paw saw last and the
-/// one it just fetched. paw always says when recipients change.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct RecipientsChange {
-    /// The file, e.g. `.gpg-id` or `work/.gpg-id`.
-    pub path: String,
-    /// The key lines before, without comments; empty if it was added.
-    pub before: Vec<String>,
-    /// The key lines now; empty if it was removed.
-    pub after: Vec<String>,
-}
 
 /// What an integrate did. Entry names are for showing only, never for a
 /// log.
@@ -51,7 +38,10 @@ pub struct IntegrateReport {
     pub kept_local: Vec<String>,
     /// Entries deleted here but changed on the remote: the delete was dropped.
     pub dropped_deletes: Vec<String>,
-    pub recipients_changed: Vec<RecipientsChange>,
+    /// Each `.gpg-id` (`work/.gpg-id`) that differs between the remote tip
+    /// paw saw last and the one it just fetched. paw always says when
+    /// recipients change.
+    pub recipients_changed: Vec<String>,
     pub added: Vec<String>,
     pub changed: Vec<String>,
     pub removed: Vec<String>,
@@ -193,7 +183,7 @@ pub(crate) struct Plan {
     pub(crate) refused: Vec<RefusedPath>,
     /// The `.gpg-id` changes integrating would report; none if the
     /// remote's history was replaced (that is its own decision).
-    pub(crate) recipients_changes: Vec<RecipientsChange>,
+    pub(crate) recipients_changes: Vec<String>,
     /// The remote's history was replaced: integrating changes nothing.
     pub(crate) replaced: Option<Replaced>,
 }
@@ -295,19 +285,13 @@ pub fn accept_replaced_remote(dirs: &StoreDirs, keep_changes: bool) -> Result<In
     land(&held, &store, &tips, remote, remote, &local, report, "paw: take replaced remote")
 }
 
-fn recipients_changes(repo: &Repository, before: Oid, after: Oid) -> Result<Vec<RecipientsChange>, SyncError> {
+fn recipients_changes(repo: &Repository, before: Oid, after: Oid) -> Result<Vec<String>, SyncError> {
     if before == after {
         return Ok(Vec::new());
     }
     let old = repo.find_commit(before).and_then(|c| c.tree()).map_err(git_err)?;
     let new = repo.find_commit(after).and_then(|c| c.tree()).map_err(git_err)?;
     let diff = repo.diff_tree_to_tree(Some(&old), Some(&new), None).map_err(git_err)?;
-    let lines = |id: Oid| -> Vec<String> {
-        if id.is_zero() {
-            return Vec::new();
-        }
-        repo.find_blob(id).map(|blob| shown_gpg_id_lines(blob.content())).unwrap_or_default()
-    };
     let mut changes = Vec::new();
     for delta in diff.deltas() {
         let path = delta
@@ -321,11 +305,7 @@ fn recipients_changes(repo: &Repository, before: Oid, after: Oid) -> Result<Vec<
         if crate::path::split(path).1 != crate::path::GPG_ID {
             continue;
         }
-        changes.push(RecipientsChange {
-            path: path.to_owned(),
-            before: lines(delta.old_file().id()),
-            after: lines(delta.new_file().id()),
-        });
+        changes.push(path.to_owned());
     }
     Ok(changes)
 }

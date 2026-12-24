@@ -32,8 +32,6 @@ use crate::remote::{PortFallback, RemoteFailure};
 pub struct KeySummary {
     /// Manufacturer and serial, e.g. "0006:12345678".
     pub ident: String,
-    /// The SSH public key line to add to the git host.
-    pub ssh_public_key: String,
     pub decryption_fingerprint: Fingerprint,
     pub authentication_touch: KeyTouch,
     pub decryption_touch: KeyTouch,
@@ -187,7 +185,6 @@ impl SetupKey {
     fn summary(&self) -> KeySummary {
         KeySummary {
             ident: self.ident.clone(),
-            ssh_public_key: self.ssh.authorized_key(),
             decryption_fingerprint: self.decryption.clone(),
             authentication_touch: self.authentication_touch,
             decryption_touch: self.decryption_touch,
