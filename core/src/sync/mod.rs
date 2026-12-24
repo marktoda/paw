@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use git2::{AutotagOption, Direction, FetchOptions, PushOptions, RemoteCallbacks, Repository};
 
 pub use history::{ChangeKind, KeptBoth};
-pub use integrate::{IntegrateReport, Integration, Replaced, accept_replaced_remote, replaced_remote};
+pub use integrate::{IntegrateReport, Integration, accept_replaced_remote, remote_replaced};
 pub use transport::{ConnectError, Connection, HostKeyPin, PresentedHostKey, Remote, ServerKey, scan_host_key};
 
 use crate::PawError;

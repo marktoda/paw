@@ -39,8 +39,7 @@ pub(crate) struct Waiting<'r> {
 /// one change paw made; a commit another tool made is refused
 /// ([`SyncError::NotPawHistory`]). A store that has never fetched has
 /// none. Integrate replays the same commits, read from the tips it
-/// planned with; only a replaced history counts its local commits
-/// otherwise ([`super::Replaced::unpushed`]).
+/// planned with.
 pub(crate) fn waiting<'r>(_reading: &Shared, store: &'r OpenStore) -> Result<Waiting<'r>, SyncError> {
     let repo = &store.repo;
     let (branch, short) = current_branch(repo)?;

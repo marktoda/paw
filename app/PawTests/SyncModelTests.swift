@@ -151,14 +151,14 @@ final class SyncModelTests: XCTestCase {
 
         try replaceHost(fixture, adding: "OTHER")
         sync.check()
-        await waitFor("the replaced history", timeout: 30) { sync.running == nil && sync.replaced != nil }
+        await waitFor("the replaced history", timeout: 30) { sync.running == nil && sync.replaced }
         XCTAssertFalse(sync.canSend)
 
         try replaceHost(fixture, adding: "README")
         sync.check()
         await waitForTheEnd(sync)
         XCTAssertNil(sync.failure)
-        XCTAssertNil(sync.replaced)
+        XCTAssertFalse(sync.replaced)
         XCTAssertTrue(sync.canSend)
         XCTAssertEqual(sync.pillState, .notSent(checked: sync.lastChecked))
     }
@@ -174,7 +174,7 @@ final class SyncModelTests: XCTestCase {
         let level = try XCTUnwrap(sync.lastChecked)
         try replaceHost(fixture, adding: "OTHER")
         sync.check()
-        await waitFor("the replaced history", timeout: 30) { sync.running == nil && sync.replaced != nil }
+        await waitFor("the replaced history", timeout: 30) { sync.running == nil && sync.replaced }
         XCTAssertEqual(sync.lastChecked, level, "The store is not as the server has it")
 
         let session = fixture.model.storeSession
@@ -186,8 +186,8 @@ final class SyncModelTests: XCTestCase {
 
         relaunched.acceptReplaced(keepChanges: true)
         await waitFor("the new history") { !relaunched.accepting }
-        XCTAssertNil(relaunched.replaced)
-        XCTAssertNil(sync.replaced, "Every model of the store hears of it")
+        XCTAssertFalse(relaunched.replaced)
+        XCTAssertFalse(sync.replaced, "Every model of the store hears of it")
         XCTAssertTrue(relaunched.canSend)
     }
 
@@ -247,7 +247,7 @@ final class SyncModelTests: XCTestCase {
         if outcome == .upToDate {
             LastChecked.record(at, repoDir: fixture.model.storeSession.live.repoDir)
         }
-        BackgroundRefresh.record(BackgroundRun(record: .init(at: at, outcome: outcome), changed: false, needsLook: false))
+        BackgroundRefresh.record(BackgroundRun(record: .init(at: at, outcome: outcome)))
     }
 
     /// Commits a file named `name` to the git host. Commit times there are

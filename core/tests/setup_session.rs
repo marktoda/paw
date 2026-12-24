@@ -131,7 +131,7 @@ fn a_send_over_a_change_paw_did_not_make_still_finds_the_remote_replaced() {
     let state = finish(&task);
 
     let KeyTaskState::Done { outcome: KeyOutcome::Synced { report } } = state else { panic!("{state:?}") };
-    assert!(matches!(report.state, paw_core::sync::operation::SyncState::RemoteReplaced { .. }), "{report:?}");
+    assert!(matches!(report.state, paw_core::sync::operation::SyncState::RemoteReplaced), "{report:?}");
 }
 
 #[test]

@@ -1057,7 +1057,7 @@ pub mod steps {
     pub fn integrate(store: &StoreDirs) -> Result<sync::Integration, SyncError> {
         let held = store.exclusive()?;
         let store = OpenStore::open(store)?;
-        sync::integrate::apply(&held, &store, sync::integrate::plan(&held, &store)?)
+        sync::integrate::integrate(&held, &store)
     }
 
     /// Pushes the current branch to the branch of the same name, as a

@@ -18,14 +18,6 @@ struct BackgroundRun {
             case .locked, .noStore, .notSignedIn, .notLinked, .upToDate, .broughtIn, .paused, .signedOut: true
             }
         }
-
-        /// It fetched what the server has, whatever it did with it.
-        var reachedServer: Bool {
-            switch self {
-            case .upToDate, .broughtIn, .paused: true
-            case .locked, .noStore, .notSignedIn, .notLinked, .signedOut, .offline, .outOfTime, .busy, .failed: false
-            }
-        }
     }
 
     /// When it ran and how it went, kept until the next run: what the
@@ -36,13 +28,19 @@ struct BackgroundRun {
     }
 
     let record: Record
-    /// Changes came in that the list has not shown yet.
-    let changed: Bool
-    /// Something only the person can decide was found and left alone.
-    let needsLook: Bool
 
     var outcome: Outcome {
         record.outcome
+    }
+
+    /// Changes came in that the list has not shown yet.
+    var changed: Bool {
+        outcome == .broughtIn
+    }
+
+    /// Something the person has to see or decide was found and left alone.
+    var needsLook: Bool {
+        outcome == .paused
     }
 
     var success: Bool {
@@ -170,9 +168,8 @@ enum BackgroundRefresh {
         guard let core = GitHubSignInSource.account(stateDir: location.stateDir.path) else {
             return skipped(.notSignedIn)
         }
-        let report = core.backgroundRefreshStoppable(seconds: budgetSeconds, stop: stop)
-        let run = summary(of: report, at: Date())
-        if run.success, report.integration != nil {
+        let run = summary(of: core.backgroundRefreshStoppable(seconds: budgetSeconds, stop: stop), at: Date())
+        if run.outcome == .upToDate || run.outcome == .broughtIn {
             // The store matches the server as of now, as after a check.
             LastChecked.record(run.record.at, repoDir: location.repoDir.path)
         }
@@ -186,30 +183,23 @@ enum BackgroundRefresh {
     }
 
     private static func skipped(_ outcome: BackgroundRun.Outcome) -> BackgroundRun {
-        BackgroundRun(record: .init(at: Date(), outcome: outcome), changed: false, needsLook: false)
+        BackgroundRun(record: .init(at: Date(), outcome: outcome))
     }
 
-    static func summary(of report: BackgroundRefreshReport, at: Date) -> BackgroundRun {
-        let changed = report.integration.map { $0.fastForwarded > 0 || $0.replayed > 0 } ?? false
-        // Held-back changes are said on Home already; they stop nothing here.
-        let needsLook = report.decisions.contains { decision in
-            if case .heldBack = decision { return false }
-            return true
+    static func summary(of ended: BackgroundOutcome, at: Date) -> BackgroundRun {
+        let outcome: BackgroundRun.Outcome = switch ended {
+        case .upToDate: .upToDate
+        case .updated: .broughtIn
+        case .needsDecision: .paused
+        case .outOfTime: .outOfTime
+        case .failed(.remote(.notSignedIn)): .notSignedIn
+        case .failed(.remote(.notLinked)): .notLinked
+        case .failed(.remote(.signedOut)): .signedOut
+        case .failed(.remote(.unreachable)): .offline
+        case .failed(.storeBusy): .busy
+        case .failed: .failed
         }
-        let outcome: BackgroundRun.Outcome
-        switch report.outcome {
-        case .upToDate: outcome = .upToDate
-        case .updated: outcome = .broughtIn
-        case .needsDecision: outcome = needsLook ? .paused : changed ? .broughtIn : .upToDate
-        case .outOfTime: outcome = .outOfTime
-        case .failed(.remote(.notSignedIn)): outcome = .notSignedIn
-        case .failed(.remote(.notLinked)): outcome = .notLinked
-        case .failed(.remote(.signedOut)): outcome = .signedOut
-        case .failed(.remote(.unreachable)): outcome = .offline
-        case .failed(.storeBusy): outcome = .busy
-        case .failed: outcome = .failed
-        }
-        return BackgroundRun(record: .init(at: at, outcome: outcome), changed: changed, needsLook: needsLook)
+        return BackgroundRun(record: .init(at: at, outcome: outcome))
     }
 
     static func record(_ run: BackgroundRun) {

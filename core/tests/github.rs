@@ -7,6 +7,7 @@
 
 mod key_common;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use paw_core::lock::StoreDirs;
 use paw_core::sim::remote::steps;
 use paw_core::github::{
-    BackgroundOutcome, GitHubAccount, GitHubError, RefreshDecision, RefreshStep, RepositoryList, SignInState,
+    BackgroundOutcome, GitHubAccount, GitHubError, RefreshStep, RepositoryList, SignInState,
 };
 use paw_core::github::session::system_wall_clock;
 use paw_core::setup::SetupState;
@@ -25,7 +26,8 @@ use paw_core::sim::remote::SimRemote;
 use paw_core::sync::operation::{self, SyncState};
 use paw_core::fault::Fault;
 use paw_core::remote::RemoteFailure;
-use paw_core::sync::{self, SyncError};
+use paw_core::sync::{self, IntegrateReport, SyncError};
+use paw_core::write::WriteStore;
 
 use key_common::{PIN, SetupRig, signer};
 
@@ -149,6 +151,18 @@ fn push_link(remote: &SimRemote) {
     let tree = repo.find_tree(tree.write().unwrap()).unwrap();
     let who = git2::Signature::now("Desktop", "desktop@example.com").unwrap();
     repo.commit(Some("refs/heads/main"), &who, &who, "A link.", &tree, &[&parent]).unwrap();
+}
+
+/// A commit on the remote's `main` removing the file `path`.
+fn remove_on_remote(remote: &SimRemote, path: &str) {
+    let repo = git2::Repository::open_bare(remote.bare()).unwrap();
+    let parent = repo.find_commit(repo.refname_to_id("refs/heads/main").unwrap()).unwrap();
+    let mut index = git2::Index::new().unwrap();
+    index.read_tree(&parent.tree().unwrap()).unwrap();
+    index.remove_path(Path::new(path)).unwrap();
+    let tree = repo.find_tree(index.write_tree_to(&repo).unwrap()).unwrap();
+    let who = git2::Signature::now("Desktop", "desktop@example.com").unwrap();
+    repo.commit(Some("refs/heads/main"), &who, &who, "Remove.", &tree, &[&parent]).unwrap();
 }
 
 /// Replaces the remote's `main` with an unrelated history.
@@ -382,7 +396,7 @@ fn with_the_vault_empty_nothing_is_sent_anywhere() {
     let w = world();
     assert!(!w.account.is_signed_in().unwrap());
     assert_eq!(w.account.repositories().unwrap_err(), GitHubError::Fault { fault: Fault::Remote { failure: RemoteFailure::NotSignedIn } });
-    assert_eq!(w.account.background_refresh_with(secs(25), &|_| false).outcome, BackgroundOutcome::Failed { fault: Fault::Remote { failure: RemoteFailure::NotSignedIn } });
+    assert_eq!(w.account.background_refresh_with(secs(25), &|_| false), BackgroundOutcome::Failed { fault: Fault::Remote { failure: RemoteFailure::NotSignedIn } });
     assert!(w.account.refresh_store().is_err());
     assert!(!w.account.sign_out(true).unwrap().revoked);
     assert_eq!(w.github.request_count(), 0);
@@ -486,8 +500,8 @@ fn killed_after_github_rotated_but_before_the_keychain_write_ends_the_sign_in_cl
     // The old pair is still kept; GitHub no longer takes it.
     assert!(w.account.is_signed_in().unwrap());
 
-    let report = w.account.background_refresh_with(secs(25), &|_| false);
-    assert_eq!(report.outcome, BackgroundOutcome::Failed { fault: Fault::Remote { failure: RemoteFailure::SignedOut } });
+    let outcome = w.account.background_refresh_with(secs(25), &|_| false);
+    assert_eq!(outcome, BackgroundOutcome::Failed { fault: Fault::Remote { failure: RemoteFailure::SignedOut } });
     assert!(!w.account.is_signed_in().unwrap());
     assert_eq!(w.head(), head);
     w.assert_consistent();
@@ -500,11 +514,11 @@ fn killed_after_the_keychain_write_the_new_pair_is_used_next_time() {
     w.wall.fetch_add(9 * 3600, Ordering::SeqCst);
     // Stops right after the token step: the refresh happened and was kept.
     let stopped = w.account.background_refresh_with(secs(25), &|step| step == RefreshStep::Fetch);
-    assert_eq!(stopped.outcome, BackgroundOutcome::OutOfTime);
+    assert_eq!(stopped, BackgroundOutcome::OutOfTime);
     let issued = w.tokens().len();
 
     w.remote.commit_file(NEW_ENTRY.into(), b"x".to_vec(), "Add.".into()).unwrap();
-    assert_eq!(w.account.background_refresh_with(secs(25), &|_| false).outcome, BackgroundOutcome::Updated);
+    assert_eq!(w.account.background_refresh_with(secs(25), &|_| false), BackgroundOutcome::Updated);
     assert_eq!(w.tokens().len(), issued, "no second refresh");
 }
 
@@ -514,9 +528,9 @@ fn killed_before_the_refresh_request_the_old_pair_still_works() {
     w.set_up();
     w.wall.fetch_add(9 * 3600, Ordering::SeqCst);
     let stopped = w.account.background_refresh_with(secs(25), &|step| step == RefreshStep::Token);
-    assert_eq!(stopped.outcome, BackgroundOutcome::OutOfTime);
+    assert_eq!(stopped, BackgroundOutcome::OutOfTime);
     w.remote.commit_file(NEW_ENTRY.into(), b"x".to_vec(), "Add.".into()).unwrap();
-    assert_eq!(w.account.background_refresh_with(secs(25), &|_| false).outcome, BackgroundOutcome::Updated);
+    assert_eq!(w.account.background_refresh_with(secs(25), &|_| false), BackgroundOutcome::Updated);
 }
 
 #[test]
@@ -532,7 +546,7 @@ fn a_revoked_sign_in_ends_cleanly_and_leaves_the_store_alone() {
     assert!(!w.account.is_signed_in().unwrap());
     assert_eq!(w.head(), head);
     w.assert_consistent();
-    assert_eq!(w.account.background_refresh_with(secs(25), &|_| false).outcome, BackgroundOutcome::Failed { fault: Fault::Remote { failure: RemoteFailure::NotSignedIn } });
+    assert_eq!(w.account.background_refresh_with(secs(25), &|_| false), BackgroundOutcome::Failed { fault: Fault::Remote { failure: RemoteFailure::NotSignedIn } });
 }
 
 #[test]
@@ -652,8 +666,7 @@ fn a_hostile_tree_fetched_over_https_is_refused_exactly_as_over_ssh() {
     w.assert_consistent();
 
     let background = w.account.background_refresh_with(secs(25), &|_| false);
-    assert_eq!(background.outcome, BackgroundOutcome::NeedsDecision);
-    assert!(matches!(&background.decisions[..], [RefreshDecision::RefusedRemote { paths }] if paths[0].path == "escape"));
+    assert_eq!(background, BackgroundOutcome::NeedsDecision);
     assert_eq!(w.head(), head);
 }
 
@@ -666,16 +679,13 @@ fn changed_recipients_are_reported_as_over_ssh_and_left_for_the_person_in_the_ba
     w.remote.commit_file(".gpg-id".into(), b"0123456789ABCDEF\nFEDCBA9876543210\n".to_vec(), "Share.".into()).unwrap();
 
     let background = w.account.background_refresh_with(secs(25), &|_| false);
-    assert_eq!(background.outcome, BackgroundOutcome::NeedsDecision);
-    let [RefreshDecision::RecipientsChanged { changes }] = &background.decisions[..] else {
-        panic!("{background:?}");
-    };
+    assert_eq!(background, BackgroundOutcome::NeedsDecision);
     assert_eq!(w.head(), head, "nothing integrated in the background");
 
     let over_https = w.account.refresh_store().unwrap();
     let over_ssh = ssh_refresh(&w, twin.path()).unwrap();
     assert_eq!(over_https.integration.recipients_changed, over_ssh.integration.recipients_changed);
-    assert_eq!(&over_https.integration.recipients_changed, changes);
+    assert_eq!(over_https.integration.recipients_changed, [".gpg-id"]);
     assert_eq!(over_https.state, over_ssh.state);
 }
 
@@ -688,13 +698,12 @@ fn a_replaced_history_is_parked_in_the_background_and_reported_as_over_ssh() {
     replace_history(&w.remote);
 
     let background = w.account.background_refresh_with(secs(25), &|_| false);
-    assert_eq!(background.outcome, BackgroundOutcome::NeedsDecision);
-    assert!(matches!(&background.decisions[..], [RefreshDecision::RemoteReplaced { .. }]), "{background:?}");
+    assert_eq!(background, BackgroundOutcome::NeedsDecision);
     assert_eq!(w.head(), head);
 
     let over_https = w.account.refresh_store().unwrap();
     let over_ssh = ssh_refresh(&w, twin.path()).unwrap();
-    assert!(matches!(over_https.state, SyncState::RemoteReplaced { .. }));
+    assert!(matches!(over_https.state, SyncState::RemoteReplaced));
     assert_eq!(
         std::mem::discriminant(&over_https.state),
         std::mem::discriminant(&over_ssh.state)
@@ -710,12 +719,8 @@ fn local_changes_are_replayed_onto_a_background_fetch() {
     steps::commit(&w.store(), "local/mine.gpg", b"mine", "Add given password for local/mine to store.", &author).unwrap();
     let remote_tip = w.remote.commit_file(NEW_ENTRY.into(), b"x".to_vec(), "Add.".into()).unwrap();
 
-    let report = w.account.background_refresh_with(secs(25), &|_| false);
-    assert_eq!(report.outcome, BackgroundOutcome::Updated);
-    assert!(report.decisions.is_empty());
-    let integration = report.integration.unwrap();
-    assert_eq!((integration.fast_forwarded, integration.replayed), (1, 1));
-    assert_eq!(report.unpushed, 1);
+    let outcome = w.account.background_refresh_with(secs(25), &|_| false);
+    assert_eq!(outcome, BackgroundOutcome::Updated);
     let repo = git2::Repository::open(w.repo()).unwrap();
     let head = repo.head().unwrap().peel_to_commit().unwrap();
     assert_eq!(head.parent_id(0).unwrap().to_string(), remote_tip);
@@ -725,6 +730,51 @@ fn local_changes_are_replayed_onto_a_background_fetch() {
     w.assert_consistent();
 }
 
+/// What a refresh may move in the store: its files, index, branch and
+/// record of the tip last seen. Not what a fetch writes.
+fn local_state(w: &World) -> BTreeMap<PathBuf, Vec<u8>> {
+    let fetched = [".git/objects", ".git/refs/remotes", ".git/logs/refs/remotes", ".git/FETCH_HEAD"].map(|p| w.repo().join(p));
+    files_under(&w.repo()).into_iter().filter(|(path, _)| !fetched.iter().any(|f| path.starts_with(f))).collect()
+}
+
+#[test]
+fn an_entry_changed_on_both_sides_is_left_by_the_background_and_reported_in_front() {
+    const ENTRY: &str = "web/example.com";
+    const FILE: &str = "web/example.com.gpg";
+    let edit_here = |w: &World| {
+        let author = paw_core::write::Author { name: "iPhone".into(), email: "paw@localhost".into() };
+        steps::commit(&w.store(), FILE, b"mine", "Edit password for web/example.com using paw.", &author).unwrap();
+    };
+    let delete_here = |w: &World| WriteStore::open(w.state_dir()).delete(ENTRY).map(drop).unwrap();
+    let edit_there = |w: &World| w.remote.commit_file(FILE.into(), b"theirs".to_vec(), "Edit.".into()).map(drop).unwrap();
+    let delete_there = |w: &World| remove_on_remote(&w.remote, FILE);
+    type Step<'a> = &'a dyn Fn(&World);
+    type Told = fn(&IntegrateReport) -> Vec<&String>;
+    let cases: [(Step, Step, Told); 3] = [
+        (&edit_here, &edit_there, |report| report.kept_both.iter().map(|kept| &kept.entry).collect()),
+        (&edit_here, &delete_there, |report| report.kept_local.iter().collect()),
+        (&delete_here, &edit_there, |report| report.dropped_deletes.iter().collect()),
+    ];
+    for (case, (here, there, told)) in cases.into_iter().enumerate() {
+        let w = world();
+        w.set_up();
+        here(&w);
+        there(&w);
+        let before = local_state(&w);
+
+        for _ in 0..2 {
+            let outcome = w.account.background_refresh_with(secs(25), &|_| false);
+            assert_eq!(outcome, BackgroundOutcome::NeedsDecision, "case {case}");
+            assert!(local_state(&w) == before, "case {case}: the store changed");
+        }
+
+        let report = w.account.refresh_store().unwrap().integration;
+        assert_eq!(told(&report), [ENTRY], "case {case}: {report:?}");
+        w.assert_consistent();
+        assert_eq!(w.account.background_refresh_with(secs(25), &|_| false), BackgroundOutcome::UpToDate, "case {case}");
+    }
+}
+
 #[test]
 fn a_background_refresh_still_brings_in_the_remote_when_the_recipients_file_is_unreadable() {
     let w = world();
@@ -732,10 +782,9 @@ fn a_background_refresh_still_brings_in_the_remote_when_the_recipients_file_is_u
     std::fs::write(w.state_dir().join(paw_core::files::layout::RECIPIENTS), [0xff, 0xfe, 0xfd]).unwrap();
     w.remote.commit_file(NEW_ENTRY.into(), b"x".to_vec(), "Add.".into()).unwrap();
 
-    let report = w.account.background_refresh_with(secs(25), &|_| false);
+    let outcome = w.account.background_refresh_with(secs(25), &|_| false);
 
-    assert_eq!(report.outcome, BackgroundOutcome::Updated, "{report:?}");
-    assert_eq!(report.integration.unwrap().fast_forwarded, 1);
+    assert_eq!(outcome, BackgroundOutcome::Updated, "{outcome:?}");
     assert!(w.repo().join(NEW_ENTRY).is_file());
 }
 
@@ -756,8 +805,8 @@ fn a_token_for_another_repository_is_not_used_for_this_store() {
         matches!(&error, SyncError::Fault { fault: Fault::Remote { failure: RemoteFailure::WrongRepository { granted, .. } } } if wrong(granted)),
         "{error:?}"
     );
-    let report = w.account.background_refresh_with(secs(25), &|_| false);
-    assert!(matches!(report.outcome, BackgroundOutcome::Failed { .. }), "{report:?}");
+    let outcome = w.account.background_refresh_with(secs(25), &|_| false);
+    assert!(matches!(outcome, BackgroundOutcome::Failed { .. }), "{outcome:?}");
     assert_eq!(w.git_requests(), before);
 }
 
@@ -804,12 +853,12 @@ fn stopping_the_background_refresh_at_any_step_leaves_the_store_consistent() {
         let changed = w.remote.commit_file(NEW_ENTRY.into(), b"x".to_vec(), "Add.".into()).unwrap();
 
         let stopped = w.account.background_refresh_with(secs(25), &|at| at == step);
-        assert_eq!(stopped.outcome, BackgroundOutcome::OutOfTime, "{step:?}");
+        assert_eq!(stopped, BackgroundOutcome::OutOfTime, "{step:?}");
         assert_eq!(w.head(), head, "{step:?}");
         w.assert_consistent();
 
         let again = w.account.background_refresh_with(secs(25), &|_| false);
-        assert_eq!(again.outcome, BackgroundOutcome::Updated, "{step:?}");
+        assert_eq!(again, BackgroundOutcome::Updated, "{step:?}");
         assert_eq!(w.head(), changed, "{step:?}");
         w.assert_consistent();
     }
@@ -823,13 +872,13 @@ fn a_connection_dropped_mid_pack_changes_nothing_and_the_next_refresh_works() {
     let changed = w.remote.commit_file(NEW_ENTRY.into(), b"x".to_vec(), "Add.".into()).unwrap();
     w.github.set_drop_mid_pack(true);
 
-    let report = w.account.background_refresh_with(secs(25), &|_| false);
-    assert!(matches!(report.outcome, BackgroundOutcome::Failed { .. }), "{report:?}");
+    let outcome = w.account.background_refresh_with(secs(25), &|_| false);
+    assert!(matches!(outcome, BackgroundOutcome::Failed { .. }), "{outcome:?}");
     assert_eq!(w.head(), head);
     w.assert_consistent();
 
     w.github.set_drop_mid_pack(false);
-    assert_eq!(w.account.background_refresh_with(secs(25), &|_| false).outcome, BackgroundOutcome::Updated);
+    assert_eq!(w.account.background_refresh_with(secs(25), &|_| false), BackgroundOutcome::Updated);
     assert_eq!(w.head(), changed);
 }
 
@@ -838,7 +887,7 @@ fn a_background_refresh_with_no_time_left_sends_nothing() {
     let w = world();
     w.set_up();
     let before = w.github.request_count();
-    assert_eq!(w.account.background_refresh_with(Duration::ZERO, &|_| false).outcome, BackgroundOutcome::OutOfTime);
+    assert_eq!(w.account.background_refresh_with(Duration::ZERO, &|_| false), BackgroundOutcome::OutOfTime);
     assert_eq!(w.github.request_count(), before);
 }
 
@@ -846,9 +895,8 @@ fn a_background_refresh_with_no_time_left_sends_nothing() {
 fn a_background_refresh_with_nothing_new_is_up_to_date() {
     let w = world();
     w.set_up();
-    let report = w.account.background_refresh_with(secs(25), &|_| false);
-    assert_eq!(report.outcome, BackgroundOutcome::UpToDate);
-    assert!(report.decisions.is_empty());
+    let outcome = w.account.background_refresh_with(secs(25), &|_| false);
+    assert_eq!(outcome, BackgroundOutcome::UpToDate);
 }
 
 #[test]
@@ -856,7 +904,7 @@ fn a_store_with_no_chosen_repository_is_not_refreshed() {
     let w = world();
     w.sign_in();
     let before = w.github.request_count();
-    assert_eq!(w.account.background_refresh_with(secs(25), &|_| false).outcome, BackgroundOutcome::Failed { fault: Fault::Remote { failure: RemoteFailure::NotLinked } });
+    assert_eq!(w.account.background_refresh_with(secs(25), &|_| false), BackgroundOutcome::Failed { fault: Fault::Remote { failure: RemoteFailure::NotLinked } });
     assert_eq!(w.github.request_count(), before);
 }
 
@@ -899,13 +947,13 @@ fn a_stop_from_another_thread_mid_transfer_ends_the_run_with_nothing_changed() {
     // The expiration handler: stop, then the next chunk ends the transfer.
     stop.store(true, Ordering::SeqCst);
     w.github.release_packs();
-    let report = running.join().unwrap();
+    let outcome = running.join().unwrap();
 
-    assert_eq!(report.outcome, BackgroundOutcome::OutOfTime, "{report:?}");
+    assert_eq!(outcome, BackgroundOutcome::OutOfTime, "{outcome:?}");
     assert_eq!(w.head(), head);
     w.assert_consistent();
     assert_no_lock_left(&w);
-    assert_eq!(w.account.background_refresh_with(secs(25), &|_| false).outcome, BackgroundOutcome::Updated);
+    assert_eq!(w.account.background_refresh_with(secs(25), &|_| false), BackgroundOutcome::Updated);
     assert_eq!(w.head(), changed);
 }
 
@@ -918,13 +966,13 @@ fn a_stalled_transfer_ends_by_the_deadline() {
     w.github.stall_packs();
 
     let started = std::time::Instant::now();
-    let report = w.account.background_refresh_with(secs(2), &|_| false);
+    let outcome = w.account.background_refresh_with(secs(2), &|_| false);
     let took = started.elapsed();
     // It was the transfer that ran out of time, not a step before it.
     wait_for_stalled_pack(&w);
     w.github.release_packs();
 
-    assert_eq!(report.outcome, BackgroundOutcome::OutOfTime, "{report:?}");
+    assert_eq!(outcome, BackgroundOutcome::OutOfTime, "{outcome:?}");
     assert!(took < secs(6), "the run took {took:?} with a 2 s budget");
     assert_eq!(w.head(), head);
     w.assert_consistent();
@@ -952,15 +1000,15 @@ fn a_store_in_use_ends_the_background_run_busy_and_changes_nothing() {
     taken.1.recv().unwrap();
 
     let started = std::time::Instant::now();
-    let report = w.account.background_refresh_with(secs(25), &|_| false);
+    let outcome = w.account.background_refresh_with(secs(25), &|_| false);
     let took = started.elapsed();
     release.0.send(()).unwrap();
     holder.join().unwrap();
 
-    assert_eq!(report.outcome, BackgroundOutcome::Failed { fault: Fault::StoreBusy }, "{report:?}");
+    assert_eq!(outcome, BackgroundOutcome::Failed { fault: Fault::StoreBusy }, "{outcome:?}");
     assert!(took < secs(10), "waited {took:?} for the store");
     assert_eq!(w.head(), head);
     w.assert_consistent();
-    assert_eq!(w.account.background_refresh_with(secs(25), &|_| false).outcome, BackgroundOutcome::Updated);
+    assert_eq!(w.account.background_refresh_with(secs(25), &|_| false), BackgroundOutcome::Updated);
     assert_eq!(w.head(), changed);
 }

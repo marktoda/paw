@@ -851,7 +851,7 @@ fn every_mutating_entry_point_returns_even_when_its_thread_holds_the_lock() {
             });
             note("refresh_with_token", w.account.refresh_store().map(drop).map_err(|e| text(&e)));
             let background = w.account.background_refresh_with(Duration::from_secs(25), &|_| false);
-            note("background_refresh", match background.outcome {
+            note("background_refresh", match background {
                 paw_core::github::BackgroundOutcome::Failed { fault } => Err(fault.to_string()),
                 _ => Ok(()),
             });

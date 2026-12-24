@@ -67,8 +67,7 @@ final class GitHubAccessTests: XCTestCase {
 
         github.revokeAuthorisation()
         defer { BackgroundRefresh.forgetLastRun() }
-        BackgroundRefresh.record(
-            BackgroundRun(record: .init(at: Date(), outcome: .paused), changed: false, needsLook: true))
+        BackgroundRefresh.record(BackgroundRun(record: .init(at: Date(), outcome: .paused)))
         sync.cameForward()
         XCTAssertEqual(sync.running, .refresh)
         await waitFor("the check to end", timeout: 30) { sync.running == nil }
