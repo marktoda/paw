@@ -31,6 +31,7 @@
 //! is the sign-in over. So the token is still spent once, and the race
 //! costs one refused request, not the sign-in.
 
+use crate::locked;
 use crate::remote::RemoteFailure;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -222,7 +223,7 @@ impl TokenKeeper {
     /// Forgets the sign-in, after any refresh in this process has kept its
     /// pair (so a refresh finishing later cannot bring it back).
     pub(crate) fn take(&self) -> Result<Option<Tokens>, GitHubError> {
-        let _one_at_a_time = REFRESHING.lock().unwrap_or_else(|p| p.into_inner());
+        let _one_at_a_time = locked(&REFRESHING);
         let tokens = self.load()?;
         self.forget()?;
         Ok(tokens)
@@ -276,7 +277,7 @@ impl TokenKeeper {
     /// would spend the refresh token a second time and end that caller's
     /// fetch.
     pub(crate) fn access_token(&self, http: &Http, refused: Option<&Secret>) -> Result<Secret, GitHubError> {
-        let _one_at_a_time = REFRESHING.lock().unwrap_or_else(|p| p.into_inner());
+        let _one_at_a_time = locked(&REFRESHING);
         let Some(tokens) = self.load()? else {
             return Err(GitHubError::from(RemoteFailure::NotSignedIn));
         };
@@ -287,11 +288,8 @@ impl TokenKeeper {
             return Ok(tokens.access);
         }
         let Some(refresh) = tokens.refresh.clone() else {
-            if force || !fresh {
-                self.forget()?;
-                return Err(GitHubError::from(RemoteFailure::SignedOut));
-            }
-            return Ok(tokens.access);
+            self.forget()?;
+            return Err(GitHubError::from(RemoteFailure::SignedOut));
         };
         if tokens.refresh_expires_at.is_some_and(|at| at <= now) {
             self.forget()?;

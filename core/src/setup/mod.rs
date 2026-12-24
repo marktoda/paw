@@ -15,7 +15,7 @@ use crate::fingerprint::Fingerprint;
 use crate::lock::StoreDirs;
 use crate::files::layout;
 use crate::key::enrolment::save_enrolment;
-use crate::key::{CardInfo, KeyError, KeyIdentity, KeySession, KeyTouch, PinKdfStatus};
+use crate::key::{KeyError, KeyIdentity, KeySession, KeyTouch};
 use crate::recipients::Access;
 use crate::ssh::SshPublicKey;
 use crate::store::PassStore;
@@ -32,8 +32,6 @@ use crate::remote::{PortFallback, RemoteFailure};
 pub struct KeySummary {
     /// Manufacturer and serial, e.g. "0006:12345678".
     pub ident: String,
-    /// The SSH public key line to add to the git host.
-    pub ssh_public_key: String,
     pub decryption_fingerprint: Fingerprint,
     pub authentication_touch: KeyTouch,
     pub decryption_touch: KeyTouch,
@@ -85,12 +83,9 @@ crate::fault::workflow_error!(SetupError);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Enum)]
 pub enum UnusableKeyReason {
-    /// Its PIN KDF is one paw cannot follow. No PIN was sent to it.
-    /// `detail` says what the card asked for, when known.
-    #[error("this key uses a PIN setting (KDF) that paw doesn't support yet. paw has not sent it the PIN, so no try was used")]
-    PinKdfUnsupported { detail: Option<String> },
-    /// It has no decryption key, or no authentication key paw can log in
-    /// with: the error any key task would end with.
+    /// It has a PIN KDF paw cannot follow, no decryption key, or no
+    /// authentication key paw can log in with: the error any key task would
+    /// end with.
     #[error("{error}")]
     Key { error: KeyError },
     #[error("the key read from the card does not match its fingerprint")]
@@ -190,7 +185,6 @@ impl SetupKey {
     fn summary(&self) -> KeySummary {
         KeySummary {
             ident: self.ident.clone(),
-            ssh_public_key: self.ssh.authorized_key(),
             decryption_fingerprint: self.decryption.clone(),
             authentication_touch: self.authentication_touch,
             decryption_touch: self.decryption_touch,
@@ -495,21 +489,15 @@ impl SetupFlow {
         }
     }
 
-    /// [`Setup::read_key_from_session`], with the session's `pin_kdf`.
-    pub fn read_key_from(
-        &mut self,
-        info: &CardInfo,
-        ssh: Result<&SshPublicKey, KeyError>,
-        pin_kdf: PinKdfStatus,
-    ) -> Result<SetupState, SetupError> {
+    /// [`Setup::read_key_from_session`].
+    pub fn read_key_from(&mut self, session: &KeySession) -> Result<SetupState, SetupError> {
         self.expect(&[Step::ReadKey, Step::Address], "read the key")?;
-        if !pin_kdf.supported {
-            return Err(SetupError::UnusableKey { reason: UnusableKeyReason::PinKdfUnsupported { detail: pin_kdf.detail } });
-        }
-        // A key with neither is named by its missing decryption key.
         let unusable = |error| SetupError::UnusableKey { reason: UnusableKeyReason::Key { error } };
+        session.supported_kdf().map_err(unusable)?;
+        let info = session.card_info();
+        // A key with neither is named by its missing decryption key.
         let decryption = info.decryption_fingerprint.clone().ok_or_else(|| unusable(KeyError::NoDecryptionKey))?;
-        let ssh = ssh.map_err(unusable)?;
+        let ssh = session.ssh_key().map_err(unusable)?;
         self.go(Saved::Address(SetupKey {
             ident: info.ident.clone(),
             ssh: ssh.clone(),
@@ -778,7 +766,7 @@ impl Setup {
     /// Ed25519 authentication key) is refused here with `UnusableKey`,
     /// before any PIN is asked.
     pub fn read_key_from_session(&self, session: Arc<KeySession>) -> Result<SetupState, SetupError> {
-        self.flow().read_key_from(session.card_info(), session.ssh_key(), session.pin_kdf())
+        self.flow().read_key_from(&session)
     }
 
     /// "I expected this change", on the changed-host-key screen: forgets

@@ -37,7 +37,8 @@ pub struct KeyPort {
 
 impl KeyPort {
     fn lock(&self) -> MutexGuard<'_, State> {
-        // Plain values only.
+        // Not [`crate::locked`]: a plug-in sets several fields. Each is whole
+        // without the others.
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 

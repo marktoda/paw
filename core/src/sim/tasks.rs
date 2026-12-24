@@ -10,8 +10,7 @@ use zeroize::Zeroizing;
 
 use super::SimulatedKey;
 use crate::locked;
-use crate::key::{KeyPort, SessionSigner, SignFailure};
-use crate::key::SshSigner;
+use crate::key::{Halt, KeyPort, SessionSigner, SshSigner};
 use crate::ssh::SshPublicKey;
 use crate::task::{
     DecryptWork, KeyOutcome, KeyTask, KeyTaskListener, KeyTaskState, LoginPurpose, TaskFailure, Work,
@@ -158,14 +157,14 @@ pub fn ending(ended: KeyTaskState) -> Result<KeyOutcome, TaskFailure> {
 pub struct SimLogin {
     task: Arc<KeyTask>,
     signer: Mutex<Receiver<SessionSigner>>,
-    failed: Sender<SignFailure>,
+    failed: Sender<Halt>,
     done: Mutex<Option<Sender<()>>>,
 }
 
 /// The signer a [`SimLogin`] hands over.
 pub struct SimSigner {
     signer: SessionSigner,
-    failed: Sender<SignFailure>,
+    failed: Sender<Halt>,
 }
 
 impl SshSigner for SimSigner {
@@ -173,7 +172,7 @@ impl SshSigner for SimSigner {
         self.signer.public_key()
     }
 
-    fn sign(&self, data: &[u8]) -> Result<Vec<u8>, SignFailure> {
+    fn sign(&self, data: &[u8]) -> Result<Vec<u8>, Halt> {
         self.signer.sign(data).inspect_err(|error| {
             let _ = self.failed.send(error.clone());
         })
@@ -185,7 +184,7 @@ impl SimLogin {
     pub fn start(port: &Arc<KeyPort>, login: LoginPurpose, listener: Arc<dyn KeyTaskListener>) -> Self {
         let (signer_tx, signer_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel::<()>();
-        let (failed_tx, failed_rx) = mpsc::channel::<SignFailure>();
+        let (failed_tx, failed_rx) = mpsc::channel::<Halt>();
         let work: Work = Box::new(move |task, signer| {
             let _ = signer_tx.send(signer);
             // Like a clone or fetch, it stops when the task is cancelled.
@@ -193,10 +192,8 @@ impl SimLogin {
                 if task.cancelled() {
                     return Err(TaskFailure::Cancelled);
                 }
-                match failed_rx.try_recv() {
-                    Ok(SignFailure::Key(error)) => return Err(error.into()),
-                    Ok(SignFailure::Cancelled) => return Err(TaskFailure::Cancelled),
-                    Err(_) => {}
+                if let Ok(halt) = failed_rx.try_recv() {
+                    return Err(halt.into());
                 }
                 match done_rx.recv_timeout(Duration::from_millis(5)) {
                     Err(RecvTimeoutError::Timeout) => {}

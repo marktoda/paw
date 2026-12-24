@@ -58,10 +58,10 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, Weak};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use crate::PawError;
+use crate::{PawError, locked};
 
 /// What every error type's `StoreBusy` says.
 pub const STORE_BUSY: &str =
@@ -195,7 +195,7 @@ impl StoreDirs {
     /// The commit a push of this store has on the network now, if one does
     /// ([`Pushing::sending`]).
     pub(crate) fn being_sent(&self) -> Option<git2::Oid> {
-        SENDING.lock().unwrap_or_else(|p| p.into_inner()).get(&self.root).copied()
+        locked(&SENDING).get(&self.root).copied()
     }
 }
 
@@ -256,7 +256,7 @@ impl Pushing {
     /// Records `tip` as on the network until the returned guard is
     /// dropped. One push lock per store, so one record.
     pub(crate) fn sending(&self, tip: git2::Oid) -> Sending<'_> {
-        SENDING.lock().unwrap_or_else(|p| p.into_inner()).insert(self.root.clone(), tip);
+        locked(&SENDING).insert(self.root.clone(), tip);
         Sending { pushing: self }
     }
 }
@@ -267,7 +267,7 @@ pub(crate) struct Sending<'p> {
 
 impl Drop for Sending<'_> {
     fn drop(&mut self) {
-        SENDING.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.pushing.root);
+        locked(&SENDING).remove(&self.pushing.root);
     }
 }
 
@@ -286,10 +286,18 @@ struct Gate {
     changed: Condvar,
 }
 
+impl Gate {
+    /// Not [`locked`]: a writer's turn changes two fields. Nothing panics
+    /// between them.
+    fn lock(&self) -> MutexGuard<'_, GateState> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
 static GATES: LazyLock<Mutex<HashMap<PathBuf, Weak<Gate>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn gate(key: &Path) -> Arc<Gate> {
-    let mut gates = GATES.lock().unwrap_or_else(|p| p.into_inner());
+    let mut gates = locked(&GATES);
     if let Some(gate) = gates.get(key).and_then(Weak::upgrade) {
         return gate;
     }
@@ -356,7 +364,7 @@ fn acquire(lock: &Lock, mode: Mode, wait: Duration) -> Result<Held, PawError> {
 }
 
 fn enter(gate: &Gate, mode: Mode, deadline: Instant) -> Result<(), PawError> {
-    let mut state = gate.state.lock().unwrap_or_else(|p| p.into_inner());
+    let mut state = gate.lock();
     if mode == Mode::Exclusive {
         state.writers_waiting += 1;
     }
@@ -389,7 +397,7 @@ fn enter(gate: &Gate, mode: Mode, deadline: Instant) -> Result<(), PawError> {
 }
 
 fn leave(gate: &Gate, mode: Mode) {
-    let mut state = gate.state.lock().unwrap_or_else(|p| p.into_inner());
+    let mut state = gate.lock();
     match mode {
         Mode::Shared => state.readers = state.readers.saturating_sub(1),
         Mode::Exclusive => state.writer = false,

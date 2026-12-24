@@ -89,7 +89,8 @@ struct Shared {
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, Pending> {
-        // Plain values only.
+        // Not [`crate::locked`]: a command sets two fields. Nothing panics
+        // between them.
         self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }

@@ -24,6 +24,7 @@ use std::thread::JoinHandle;
 use zeroize::Zeroizing;
 
 use super::{KeyOutcome, KeyPurpose, KeyTaskListener, KeyTaskState, LoginPurpose, TaskFailure, TaskProgress};
+use crate::locked;
 use crate::key::keylog::error_name;
 use crate::key::{Halt, KeyError, KeySession, PinPrompt, TaskSide};
 
@@ -101,7 +102,8 @@ pub(super) fn stage_words(state: &KeyTaskState) -> Option<String> {
 
 impl TaskCore {
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        // A listener that panicked did so outside this lock.
+        // Not [`locked`]: a stage change writes several fields. Nothing panics
+        // between them: the listener is called outside this lock.
         self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
@@ -383,7 +385,7 @@ impl KeyTask {
             core.set(end);
         });
         match spawned {
-            Ok(handle) => *self.thread.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle),
+            Ok(handle) => *locked(&self.thread) = Some(handle),
             Err(e) => {
                 self.core.set(KeyTaskState::Failed { error: KeyError::Internal { detail: e.to_string() } });
             }
@@ -393,7 +395,7 @@ impl KeyTask {
     /// Waits for the task's thread to end. `true` if it panicked (it then
     /// failed with an internal error rather than hang).
     pub fn join(&self) -> bool {
-        let handle = self.thread.lock().unwrap_or_else(|p| p.into_inner()).take();
+        let handle = locked(&self.thread).take();
         if let Some(handle) = handle {
             let _ = handle.join();
         }

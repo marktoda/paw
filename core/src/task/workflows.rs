@@ -37,8 +37,7 @@ impl Setup {
                 Err(error) => {
                     locked(&flow).abandon_download();
                     return Err(match error {
-                        ConnectError::Key(error) => error.into(),
-                        ConnectError::Cancelled => TaskFailure::Cancelled,
+                        ConnectError::Halt(halt) => halt.into(),
                         ConnectError::Fault(fault) => SetupError::from(fault).into(),
                     });
                 }

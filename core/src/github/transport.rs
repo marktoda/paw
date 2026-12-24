@@ -10,7 +10,7 @@
 //! sent: the token never pushes.
 //!
 //! What the host sends over the whole fetch is counted against the same
-//! cap as SSH (`git_transport::DOWNLOAD_LIMIT` unless lowered), and the
+//! cap as SSH (`git_transport::DOWNLOAD_LIMIT`), and the
 //! transfer stops past it before libgit2 writes the pack.
 
 use std::io::{self, Read, Write};
@@ -21,7 +21,8 @@ use git2::transport::{Service, SmartSubtransportStream};
 use super::http::Http;
 use super::{GitHubError, Secret};
 use crate::PawError;
-use crate::git_transport::{self, Carrier, DOWNLOAD_LIMIT, DownloadCap};
+use crate::locked;
+use crate::git_transport::{self, Carrier, DownloadCap};
 use crate::remote::RemoteFailure;
 
 /// The most one negotiation request may be: wants and haves are a few KiB.
@@ -39,7 +40,7 @@ struct Shared {
 impl Shared {
     fn fail(&self, failure: GitHubError) -> io::Error {
         let message = failure.to_string();
-        let mut slot = self.failure.lock().unwrap_or_else(|p| p.into_inner());
+        let mut slot = locked(&self.failure);
         if slot.is_none() {
             *slot = Some(failure);
         }
@@ -57,14 +58,15 @@ pub(crate) struct HttpsRemote {
 }
 
 impl HttpsRemote {
-    pub(crate) fn new(http: Http, full_name: &str, token: Secret, limit: Option<u64>) -> Self {
+    pub(crate) fn new(http: Http, full_name: &str, token: Secret) -> Self {
+        let cap = DownloadCap::new(http.endpoints().download_limit());
         let repo_url = format!("{}/{full_name}.git", http.endpoints().web());
         Self {
             shared: Arc::new(Shared {
                 http,
                 repo_url,
                 token,
-                cap: DownloadCap::new(limit.unwrap_or(DOWNLOAD_LIMIT)),
+                cap,
                 failure: Mutex::new(None),
             }),
         }
@@ -76,7 +78,7 @@ impl HttpsRemote {
         operation: impl FnOnce(&mut git2::Remote<'_>) -> Result<T, git2::Error>,
     ) -> Result<T, GitHubError> {
         git_transport::with_remote(repo, self.shared.clone(), operation, |e| {
-            let failure = self.shared.failure.lock().unwrap_or_else(|p| p.into_inner()).take();
+            let failure = locked(&self.shared.failure).take();
             failure.unwrap_or_else(|| PawError::Git(e.message().to_owned()).into())
         })
     }
@@ -200,7 +202,7 @@ mod tests {
         repo.commit(Some("refs/heads/main"), &who, &who, "m", &tree, &[]).unwrap();
         // GitHub itself, but nothing may be sent: the push is refused first.
         let http = Http::new(&Endpoints::github(), Some(std::time::Instant::now()));
-        let remote = HttpsRemote::new(http, "you/store", Secret::new("ghu_test".into()), None);
+        let remote = HttpsRemote::new(http, "you/store", Secret::new("ghu_test".into()));
         let pushed = remote.with_remote(&repo, |r| r.push(&["refs/heads/main:refs/heads/main"], None));
         let Err(GitHubError::Fault { fault: crate::fault::Fault::Local { detail } }) = pushed else { panic!("{pushed:?}") };
         assert!(detail.contains("never pushes"), "{detail}");

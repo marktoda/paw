@@ -50,6 +50,19 @@ final class KeyErrorWordsTests: XCTestCase {
         XCTAssertEqual(words.nextStep, "Unplug it, plug it back in and try again. The key said: 6F00.")
     }
 
+    func testAPinSettingPawCannotFollowIsNotAnErrorToRetry() {
+        let error = KeyError.PinKdfUnsupported(detail: "algorithm 7")
+        let words = KeyErrorWords(error, entry: "x", table: .app)
+        XCTAssertEqual(
+            words,
+            KeyErrorWords(
+                problem: "paw doesn't support this key's PIN setting yet",
+                nextStep: "It has KDF turned on. No PIN try was used."))
+        let setup = SetupWords.unusableKey(.key(error: error))
+        XCTAssertEqual([setup.problem, setup.nextStep], [words.problem, words.nextStep])
+        XCTAssertEqual(setup.details, ["algorithm 7"])
+    }
+
     func testAFailureOfPawsOwnDoesNotBlameTheKey() {
         XCTAssertEqual(
             KeyErrorWords(.Internal(detail: "the task stopped unexpectedly"), entry: "x", table: .app),

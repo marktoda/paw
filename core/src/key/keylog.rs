@@ -185,6 +185,7 @@ pub(crate) fn error_name(error: &KeyError) -> String {
         KeyError::NoDecryptionKey => "NoDecryptionKey".into(),
         KeyError::NoAuthenticationKey => "NoAuthenticationKey".into(),
         KeyError::AuthenticationKeyNotEd25519 { .. } => "AuthenticationKeyNotEd25519".into(),
+        KeyError::PinKdfUnsupported { .. } => "PinKdfUnsupported".into(),
         KeyError::EntryUnreadable { .. } => "EntryUnreadable".into(),
         KeyError::NotText => "NotText".into(),
         KeyError::DecryptFailed { .. } => "DecryptFailed".into(),

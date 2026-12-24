@@ -151,7 +151,7 @@ struct SyncSummary: Identifiable, Equatable {
         keptBoth = report.keptBoth
         keptLocal = report.keptLocal
         droppedDeletes = report.droppedDeletes
-        recipientsChanged = report.recipientsChanged.map { gpgIdFolder(path: $0.path) }
+        recipientsChanged = report.recipientsChanged.map(gpgIdFolder(path:))
         // Entries the report already explains are said there instead.
         var explained = Set(keptLocal + droppedDeletes)
         for pair in keptBoth {

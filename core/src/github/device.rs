@@ -19,6 +19,7 @@ use serde::Deserialize;
 use super::http::Http;
 use super::session::{TokenKeeper, Tokens, parse_token_answer};
 use super::{Endpoints, GitHubError, Secret};
+use crate::locked;
 
 /// What GitHub adds to the interval when it says `slow_down`.
 pub const SLOW_DOWN_STEP: Duration = Duration::from_secs(5);
@@ -69,12 +70,12 @@ pub struct Cancel {
 
 impl Cancel {
     pub fn cancel(&self) {
-        *self.set.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        *locked(&self.set) = true;
         self.changed.notify_all();
     }
 
     pub fn is_set(&self) -> bool {
-        *self.set.lock().unwrap_or_else(|p| p.into_inner())
+        *locked(&self.set)
     }
 }
 
@@ -94,7 +95,7 @@ impl PollClock for SystemPollClock {
     }
 
     fn wait_until(&self, at: Duration, cancel: &Cancel) -> bool {
-        let mut set = cancel.set.lock().unwrap_or_else(|p| p.into_inner());
+        let mut set = locked(&cancel.set);
         loop {
             if *set {
                 return false;
@@ -215,6 +216,8 @@ impl DeviceSignIn {
     /// failure is an error and the next `poll` tries again, an interval
     /// later.
     pub fn poll(&self) -> Result<SignInState, GitHubError> {
+        // Not [`locked`]: a poll writes several fields. Each stands on
+        // its own, so one that panicked leaves the next able to go on.
         let mut progress = self.progress.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(finished) = progress.finished {
             return Ok(finished);

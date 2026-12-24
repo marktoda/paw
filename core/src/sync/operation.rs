@@ -8,7 +8,6 @@
 use super::integrate::{self, IntegrateReport, Integration, Plan, Replaced};
 use super::transport::{ConnectError, Connection, Remote};
 use super::{OpenStore, PushError, SyncError, TransferCallback, fetch_branches, push_tip};
-use crate::key::KeyError;
 use crate::remote::RemoteFailure;
 use crate::lock::{Exclusive, Shared, StoreDirs};
 use crate::key::{Halt, SshSigner};
@@ -38,9 +37,6 @@ pub struct SyncReport {
     pub integration: IntegrateReport,
     /// Local changes the remote now has.
     pub pushed: u32,
-    /// The first push was refused because the remote moved, and it was
-    /// fetched, integrated and pushed again.
-    pub retried: bool,
 }
 
 impl SyncReport {
@@ -49,7 +45,6 @@ impl SyncReport {
             state: SyncState::UpToDate,
             integration: IntegrateReport::default(),
             pushed: 0,
-            retried: false,
         }
     }
 
@@ -105,7 +100,7 @@ fn reborrow<'b>(progress: &'b mut Option<TransferCallback<'_>>) -> Option<Transf
 ///
 /// Fails with the key's own error if the key did not sign the login, else
 /// with the sync's.
-pub(crate) fn run_until<E: From<KeyError> + From<Halt> + From<SyncError>>(
+pub(crate) fn run_until<E: From<Halt> + From<SyncError>>(
     remote: &Remote,
     signer: &dyn SshSigner,
     dirs: &StoreDirs,
@@ -116,8 +111,7 @@ pub(crate) fn run_until<E: From<KeyError> + From<Halt> + From<SyncError>>(
 ) -> Result<SyncReport, E> {
     let connection = match Connection::open(remote, signer) {
         Ok(connection) => connection,
-        Err(ConnectError::Key(error)) => return Err(error.into()),
-        Err(ConnectError::Cancelled) => return Err(Halt::Cancelled.into()),
+        Err(ConnectError::Halt(halt)) => return Err(halt.into()),
         Err(ConnectError::Fault(error)) => return Err(SyncError::from(error).into()),
     };
     let store = OpenStore::open(dirs).map_err(SyncError::from)?;
@@ -177,7 +171,6 @@ fn run_on(
         if stop() {
             return Ok(None);
         }
-        report.retried = true;
         (waiting, held) = fetch_and_integrate(connection, store, &mut report, reborrow(&mut progress))?;
         round += 1;
     }

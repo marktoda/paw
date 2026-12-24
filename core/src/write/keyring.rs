@@ -155,9 +155,8 @@ pub struct FolderRecipients {
     /// The recipients differ from the ones accepted for this folder: another
     /// `.gpg-id` governs it now, or its contents changed.
     pub changed: bool,
-    /// The `.gpg-id` that governed the folder as accepted, if any.
-    pub accepted_gpg_id: Option<String>,
-    /// Its key lines as accepted.
+    /// The key lines of the `.gpg-id` that governed the folder as accepted;
+    /// empty if none did.
     pub accepted_lines: Vec<String>,
     /// Whether paw can save in the folder now: confirmed, unchanged, and
     /// every line ready.
@@ -382,7 +381,6 @@ impl Keyring {
             lines,
             confirmed,
             changed,
-            accepted_gpg_id: accepted.map(|a| a.path.clone()),
             accepted_lines: accepted.map(|a| parse_gpg_id(&a.text)).unwrap_or_default(),
         })
     }

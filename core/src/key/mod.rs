@@ -24,11 +24,11 @@ pub use kdf::PinKdfStatus;
 pub use keylog::{KeyLogLine, clear_key_log, key_log, key_log_text};
 pub use port::KeyPort;
 pub(crate) use decrypt::Plan;
-pub(crate) use session::{FirstStage, Halt, PinPrompt};
+pub(crate) use session::{FirstStage, PinPrompt};
 pub(crate) use signer::authenticate;
 pub(crate) use task::TaskSide;
-pub use session::KeySession;
-pub use signer::{SessionSigner, SignFailure, SshSigner};
+pub use session::{Halt, KeySession};
+pub use signer::{SessionSigner, SshSigner};
 
 /// paw forgets the PIN once it has spent this long in the background
 /// (owner's decision; locking the phone alone does not count).
@@ -117,6 +117,10 @@ pub enum KeyError {
     /// and paw logs in with Ed25519 only.
     #[error("this key's authentication key is {algorithm}, not Ed25519")]
     AuthenticationKeyNotEd25519 { algorithm: String },
+    /// paw cannot follow the key's PIN KDF, or could not read what it is.
+    /// The key was sent no PIN.
+    #[error("this key uses a PIN setting (KDF) that paw doesn't support yet: {detail}")]
+    PinKdfUnsupported { detail: String },
     /// The entry file could not be read or parsed. `detail` never holds
     /// entry contents.
     #[error("the entry can't be read: {detail}")]

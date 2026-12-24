@@ -15,6 +15,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
+use crate::locked;
 use super::keylog::KeyLog;
 use super::card::{CardConnection, ConnectionError};
 use super::{KeyError, apdu};
@@ -51,8 +52,7 @@ impl Wire {
     }
 
     fn record(&self) -> MutexGuard<'_, Record> {
-        // Only plain values are written under this lock.
-        self.record.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        locked(&self.record)
     }
 
     /// The reader failed once; nothing is sent after that.

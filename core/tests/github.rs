@@ -17,6 +17,7 @@ use paw_core::sim::remote::steps;
 use paw_core::github::{
     BackgroundOutcome, GitHubAccount, GitHubError, RefreshDecision, RefreshStep, RepositoryList, SignInState,
 };
+use paw_core::github::session::system_wall_clock;
 use paw_core::setup::SetupState;
 use paw_core::sim::SimulatedKey;
 use paw_core::sim::github::{SIM_CLIENT_ID, SIM_USER_CODE, SimBystander, SimDeviceOutcome, SimGitHub, SimPollClock, SimTokenVault};
@@ -784,8 +785,9 @@ fn a_fetch_larger_than_the_cap_stops_and_changes_nothing() {
         let noise: Vec<u8> = (0..4096).map(|_| rand::random::<u8>()).collect();
         w.remote.commit_file(format!("noise/{n}.gpg"), noise, "Noise.".into()).unwrap();
     }
-    w.account.set_download_limit(16 << 10);
-    let error = w.account.refresh_store().unwrap_err();
+    let endpoints = w.github.endpoints().with_download_limit(16 << 10);
+    let capped = GitHubAccount::with(endpoints, w.state_dir(), w.vault.clone(), w.clock.clone(), system_wall_clock());
+    let error = capped.refresh_store().unwrap_err();
     assert!(error.to_string().contains("paw stopped the download"), "{error}");
     assert_eq!(w.head(), head);
     w.assert_consistent();

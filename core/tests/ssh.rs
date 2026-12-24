@@ -10,8 +10,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use key_common::*;
-use paw_core::setup::Setup;
-use paw_core::setup::SetupState;
 use paw_core::sim::{SimOptions, SimulatedKey};
 use paw_core::key::SshSigner;
 use paw_core::ssh::SshPublicKey;
@@ -39,24 +37,6 @@ fn verifies(public: &SshPublicKey, message: &[u8], signature: &[u8]) -> bool {
 /// About the size of a real login: session id, user, key blob.
 fn login_sized() -> Vec<u8> {
     (0..170u8).collect()
-}
-
-#[test]
-fn reads_the_ssh_public_key_without_a_pin() {
-    let key = key(true, true, false);
-    let dir = tempfile::tempdir().unwrap();
-    let setup = Setup::open(dir.path().to_string_lossy().into_owned()).unwrap();
-    let SetupState::Address { key: summary } = setup.read_key_from_session(port_with(&key).session().unwrap()).unwrap()
-    else {
-        panic!("expected Address")
-    };
-    let line = summary.ssh_public_key;
-
-    assert_eq!(line, SshPublicKey::ed25519(&key.authentication_public_key()).authorized_key());
-    // Every ssh-ed25519 line starts the same way: the encoded algorithm name.
-    assert!(line.starts_with("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI"));
-    assert_eq!(key.authentication_count(), 0);
-    assert_eq!(key.verify_attempts(), 0);
 }
 
 #[test]

@@ -17,7 +17,7 @@ use openpgp_card::Card;
 use openpgp_card::state::Open;
 use zeroize::Zeroizing;
 
-use super::kdf::{self, PinKdf};
+use super::kdf::{PinKdf, PinKdfStatus};
 use super::keylog::{self, KeyLog, Sink};
 use super::apdu::{self, Verify};
 use super::task::TaskSide;
@@ -51,8 +51,8 @@ impl Pin {
 
     /// VERIFY for PW1 in mode 82 (decryption and authentication), with
     /// the PIN as the card's KDF wants it.
-    fn verify_apdu(&self, kdf: &PinKdf) -> Result<Zeroizing<Vec<u8>>, KeyError> {
-        Ok(apdu::verify_pin(&kdf.derive(&self.0)?))
+    fn verify_apdu(&self, kdf: &PinKdf) -> Zeroizing<Vec<u8>> {
+        apdu::verify_pin(&kdf.derive(&self.0))
     }
 }
 
@@ -62,11 +62,13 @@ impl std::fmt::Debug for Pin {
     }
 }
 
-/// Why a key task's work stopped.
-#[derive(Debug)]
-pub(crate) enum Halt {
+/// Why work with the key stopped.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Halt {
+    #[error(transparent)]
     Fail(KeyError),
-    /// The task was cancelled.
+    /// The task the work was for was cancelled.
+    #[error("cancelled")]
     Cancelled,
 }
 
@@ -104,7 +106,8 @@ struct Identity {
     decryption_key: Option<pgp::packet::PublicKey>,
     /// Or why its authentication slot can't log in.
     ssh_key: Result<SshPublicKey, KeyError>,
-    pin_kdf: PinKdf,
+    /// Or why the card can be sent no PIN.
+    pin_kdf: Result<PinKdf, KeyError>,
 }
 
 struct State {
@@ -225,7 +228,8 @@ impl KeySession {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        // Nothing panics between writes that must go together.
+        // Not [`crate::locked`]: some writes must go together. Nothing panics
+        // between them.
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
@@ -278,6 +282,12 @@ impl KeySession {
         self.identity.ssh_key.as_ref().map_err(KeyError::clone)
     }
 
+    /// How the card wants the PIN sent. A card whose KDF paw cannot follow
+    /// would count any PIN as wrong, so it is refused.
+    pub(crate) fn supported_kdf(&self) -> Result<&PinKdf, KeyError> {
+        self.identity.pin_kdf.as_ref().map_err(KeyError::clone)
+    }
+
     pub(crate) fn wire(&self) -> &Arc<Wire> {
         &self.wire
     }
@@ -315,12 +325,9 @@ impl KeySession {
     }
 
     /// The first stage of card work with the PIN, or why it cannot start: a
-    /// card whose PIN KDF paw cannot follow would count any PIN as wrong,
-    /// and a blocked PIN takes none.
+    /// PIN KDF paw cannot follow, or a blocked PIN.
     pub(crate) fn first_stage(&self) -> Result<FirstStage, KeyError> {
-        if let PinKdf::Unsupported(why) = &self.identity.pin_kdf {
-            return Err(kdf::unsupported(why));
-        }
+        self.supported_kdf()?;
         if self.holds_pin() {
             return Ok(if self.lock().card_busy { FirstStage::Busy } else { FirstStage::Working });
         }
@@ -751,7 +758,7 @@ impl<'a> CardJob<'a> {
 
     fn verify(&mut self, pin: &Pin) -> Result<Verified, KeyError> {
         let session = self.session;
-        let (_, sw) = session.wire.send(&pin.verify_apdu(&session.identity.pin_kdf)?)?;
+        let (_, sw) = session.wire.send(&pin.verify_apdu(session.supported_kdf()?))?;
         let verified = match apdu::verify(sw) {
             Verify::Verified => {
                 let tries = self.read_tries()?;
@@ -788,8 +795,9 @@ impl KeySession {
     /// Whether the key's PIN KDF is on and whether paw can follow it, as
     /// read when it was plugged in. For "Your key": a key whose KDF paw
     /// does not support is refused there, before any PIN is asked.
-    pub fn pin_kdf(&self) -> super::kdf::PinKdfStatus {
-        self.identity.pin_kdf.status()
+    pub fn pin_kdf(&self) -> PinKdfStatus {
+        let kdf = &self.identity.pin_kdf;
+        PinKdfStatus { enabled: !matches!(kdf, Ok(PinKdf::Plain)), supported: kdf.is_ok() }
     }
 
     /// Whether paw cannot tell if the next login will wait for a touch: a
