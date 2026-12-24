@@ -286,7 +286,7 @@ final class AppModel {
     /// their list.
     private func addSession(_ id: UUID, ref: EntryRef, entry: OpenedEntry) {
         sessions[id] = OpenSession(
-            id: id, ref: ref, entry: entry, view: entry.view(), hadCopy: copies.copy(of: ref.path) != nil)
+            id: id, ref: ref, entry: entry, view: entry.view(), hadCopy: copies.mayHaveCopy(of: ref.path))
     }
 
     func session(_ id: UUID) -> OpenSession? {
