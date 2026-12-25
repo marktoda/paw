@@ -40,7 +40,7 @@ use crate::store::tree::StoreTree;
 use crate::lock::{Exclusive, Shared, StoreDirs};
 use crate::path::{entry_file as file, folder_of, split};
 use crate::sync::OpenStore;
-use super::{TreeEdit, commit_edits};
+use super::{NewCommit, TreeEdit, commit_edits};
 
 /// What a write keeps in step with the entry after its commits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -68,8 +68,8 @@ pub struct Saved {
     pub previous: Option<String>,
     /// The commits made, oldest first: none if nothing changed.
     pub commits: Vec<String>,
-    /// The entry as saved, open. `None` for a rename or move.
-    pub opened: Option<Arc<OpenedEntry>>,
+    /// The entry as saved, open.
+    pub opened: Arc<OpenedEntry>,
     /// Until when the entry can be opened by Face ID, if it has a copy.
     pub face_id_until_ms: Option<i64>,
     pub follow_up_failures: Vec<FollowUpFailure>,
@@ -210,11 +210,12 @@ impl WriteStore {
         super::scopes::recipient_scopes(&reading, &self.keyring()?)
     }
 
-    pub fn accept_recipients(&self, folder: &str) -> Result<(), WriteError> {
+    /// See [`Keyring::accept_recipients`].
+    pub fn accept_recipients(&self, folder: &str, shown: &[String]) -> Result<(), WriteError> {
         // Each keyring change reads, changes and writes the whole file: one
         // critical section, or two changes at once would lose one.
         let held = self.exclusive()?;
-        self.keyring()?.accept_recipients(&held, folder)
+        self.keyring()?.accept_recipients(&held, folder, shown)
     }
 
     /// Saves `draft`: encrypts to every recipient of its folder and commits.
@@ -237,7 +238,7 @@ impl WriteStore {
             })
         });
         Ok(Saved {
-            opened: Some(OpenedEntry::new(&entry, doc, content_id)),
+            opened: OpenedEntry::new(&entry, doc, content_id),
             entry,
             previous,
             commits,
@@ -258,7 +259,6 @@ impl WriteStore {
         let doc = draft.build().map_err(|problems| WriteError::Invalid { problems })?;
         let target = draft.path();
         let folder = folder_of(&target);
-        let author = author();
         let keyring = self.keyring()?;
 
         let Some(Original { path: original, doc: opened, content_id: opened_id }) = draft.original() else {
@@ -272,8 +272,10 @@ impl WriteStore {
             } else {
                 format!("Add given password for {target} to store.")
             };
-            let commit = commit_edits(held, &store, &[TreeEdit::Write { path: &file(&target), contents: &ciphertext }], &message, &author)?;
-            return Ok(Committed { entry: target, previous: None, content_id: content_id(&ciphertext), commits: vec![commit], doc });
+            let to_file = file(&target);
+            let edits = vec![TreeEdit::Write { path: &to_file, contents: &ciphertext }];
+            let commits = commit_edits(held, &store, &[NewCommit { edits, message }], &author())?;
+            return Ok(Committed { entry: target, previous: None, content_id: content_id(&ciphertext), commits, doc });
         };
 
         let original = original.as_str();
@@ -284,53 +286,27 @@ impl WriteStore {
         let changed = *doc.to_bytes() != *opened.to_bytes();
         let moved = target != original;
         let reencrypt = moved && !self.same_recipients(held, folder_of(original), folder)?;
-        // Everything that can be refused is asked before the first commit.
-        let keys = if changed || reencrypt { Some(keyring.resolve(held, folder)?) } else { None };
+        let keys = if changed || reencrypt { keyring.resolve(held, folder)? } else { Vec::new() };
+        let moved_text = if reencrypt { Some(encrypt(&keys, &opened.to_bytes())?) } else { None };
+        let changed_text = if changed { Some(encrypt(&keys, &doc.to_bytes())?) } else { None };
 
+        let (from_file, to_file) = (file(original), file(&target));
         let mut commits = Vec::new();
-        let mut latest = current;
         if moved {
-            let (commit, ciphertext) = self.move_commit(held, &store, original, &target, reencrypt.then_some((opened, keys.as_deref().unwrap_or_default())), &author)?;
-            commits.push(commit);
-            if let Some(ciphertext) = ciphertext {
-                latest = ciphertext;
-            }
+            let edits = match &moved_text {
+                // The same file, moved without the key.
+                None => vec![TreeEdit::Rename { from: &from_file, to: &to_file }],
+                Some(contents) => vec![TreeEdit::Remove { path: &from_file }, TreeEdit::Write { path: &to_file, contents }],
+            };
+            commits.push(NewCommit { edits, message: format!("Rename {original} to {target}.") });
         }
-        if changed && let Some(keys) = &keys {
-            let ciphertext = encrypt(keys, &doc.to_bytes())?;
-            let message = format!("Edit password for {target} using paw.");
-            commits.push(commit_edits(held, &store, &[TreeEdit::Write { path: &file(&target), contents: &ciphertext }], &message, &author)?);
-            latest = ciphertext;
+        if let Some(contents) = &changed_text {
+            let edits = vec![TreeEdit::Write { path: &to_file, contents }];
+            commits.push(NewCommit { edits, message: format!("Edit password for {target} using paw.") });
         }
+        let commits = commit_edits(held, &store, &commits, &author())?;
+        let latest = changed_text.or(moved_text).unwrap_or(current);
         Ok(Committed { entry: target, previous: moved.then(|| original.to_owned()), content_id: content_id(&latest), commits, doc })
-    }
-
-    /// Commits `from` -> `to`: the same file, or with `reencrypt` the
-    /// opened text encrypted for `keys`. Returns the commit and any new
-    /// ciphertext.
-    fn move_commit(
-        &self,
-        held: &Exclusive,
-        store: &OpenStore,
-        from: &str,
-        to: &str,
-        reencrypt: Option<(&EntryDoc, &[pgp::packet::PublicKey])>,
-        author: &super::Author,
-    ) -> Result<(String, Option<Vec<u8>>), WriteError> {
-        let message = format!("Rename {from} to {to}.");
-        let (from_file, to_file) = (file(from), file(to));
-        match reencrypt {
-            None => {
-                let commit = commit_edits(held, store, &[TreeEdit::Rename { from: &from_file, to: &to_file }], &message, author)?;
-                Ok((commit, None))
-            }
-            Some((doc, keys)) => {
-                let ciphertext = encrypt(keys, &doc.to_bytes())?;
-                let edits = [TreeEdit::Remove { path: &from_file }, TreeEdit::Write { path: &to_file, contents: &ciphertext }];
-                let commit = commit_edits(held, store, &edits, &message, author)?;
-                Ok((commit, Some(ciphertext)))
-            }
-        }
     }
 
     /// Deletes `entry` (it stays in the git history). A folder left empty
@@ -339,8 +315,10 @@ impl WriteStore {
         let commit = {
             let held = self.exclusive()?;
             self.current(&held, entry)?;
-            let message = format!("Remove {entry} from store.");
-            commit_edits(&held, &OpenStore::open(&self.store)?, &[TreeEdit::Remove { path: &file(entry) }], &message, &author())?
+            let entry_file = file(entry);
+            let edits = vec![TreeEdit::Remove { path: &entry_file }];
+            let commit = NewCommit { edits, message: format!("Remove {entry} from store.") };
+            commit_edits(&held, &OpenStore::open(&self.store)?, &[commit], &author())?.remove(0)
         };
         let mut follow_ups = FollowUps::default();
         self.forget_copy(entry, &mut follow_ups);
@@ -407,8 +385,10 @@ impl StoreWriter {
     }
 
     /// After "Who can open … changed": accepts the folder's current
-    /// `.gpg-id`.
-    pub fn accept_recipients(&self, folder: String) -> Result<(), WriteError> {
-        self.store.accept_recipients(&folder)
+    /// `.gpg-id`, whose key lines the person was `shown`. If it has others by
+    /// now, nothing is accepted and this fails with `RecipientsChanged`: show
+    /// the new list.
+    pub fn accept_recipients(&self, folder: String, shown: Vec<String>) -> Result<(), WriteError> {
+        self.store.accept_recipients(&folder, &shown)
     }
 }

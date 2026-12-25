@@ -43,7 +43,7 @@ struct SimStoreState: View {
         let port: KeyPort? = switch phase {
         case .home(let model): model.storeSession.keyPort
         case .setup(let model): model.reader.port
-        case .failed, .waitingForUnlock: nil
+        case .failed, .busy, .waitingForUnlock: nil
         }
         let pin = port?.session()?.holdsPin() == true ? "held" : "none"
         let pasteboard = UIPasteboard.general.hasStrings ? "full" : "empty"

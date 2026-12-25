@@ -107,11 +107,11 @@ fn io(what: &str, e: std::io::Error) -> PawError {
     PawError::Store(format!("could not {what} the enrolled key: {e}"))
 }
 
-pub fn save_enrolment(store: &StoreDirs, _held: &Exclusive, identity: &KeyIdentity) -> Result<(), PawError> {
+pub fn save_enrolment(held: &Exclusive, identity: &KeyIdentity) -> Result<(), PawError> {
     if identity.ident.contains(['\n', '\r']) {
         return Err(PawError::Store("not a key identity".into()));
     }
-    values::write(&store.state_dir().join(crate::files::layout::ENROLLED_KEY), identity.pairs()).map_err(|e| io("save", e))
+    values::write(&held.store().state_dir().join(crate::files::layout::ENROLLED_KEY), identity.pairs()).map_err(|e| io("save", e))
 }
 
 /// The key `store` was set up with, if setup recorded one.

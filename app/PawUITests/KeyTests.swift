@@ -10,20 +10,6 @@ final class KeyTests: PawUITestCase {
         expect("diagnostics-done")
     }
 
-    /// A line of the key log that contains `text`, scrolled down to: the
-    /// list builds its rows lazily. The log is newest first and this only
-    /// scrolls down, so look for newer lines first.
-    private func keyLogLine(containing text: String) -> XCUIElement {
-        let found = app.staticTexts.matching(
-            NSPredicate(format: "identifier == 'key-log-line' AND label CONTAINS %@", text)).firstMatch
-        var swipes = 0
-        while !waitToExist(found, timeout: 2) && swipes < 6 {
-            app.swipeUp()
-            swipes += 1
-        }
-        return found
-    }
-
     func testDiagnosticsShowWhatTheKeySaidWithoutAPin() {
         launchFixture()
         openDiagnostics()

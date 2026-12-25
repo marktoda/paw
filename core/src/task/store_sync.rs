@@ -85,7 +85,7 @@ impl StoreSync {
     /// host's keys (github.com's, ...) cannot be forgotten:
     /// `RemoteFailure::HostKeyBundled`.
     pub fn forget_host_key(&self) -> Result<(), SyncError> {
-        Ok(self.known_hosts().forget(&self.store.exclusive()?, &self.address)?)
+        Ok(KnownHosts::forget(&self.store.exclusive()?, &self.address)?)
     }
 
     /// "Send" as a key task (sign-in, `Push`): fetch, integrate and push on
@@ -155,6 +155,12 @@ impl StoreSync {
     /// `RemoteFailure::RefusedContent` names the same paths.
     pub fn refused_remote(&self) -> Result<Vec<RefusedPath>, SyncError> {
         Ok(crate::sync::refused_remote(&self.store)?)
+    }
+
+    /// Whether the last fetch found the history replaced, until it is taken
+    /// with `accept_replaced_remote` or a later fetch finds the old one back.
+    pub fn remote_replaced(&self) -> Result<bool, SyncError> {
+        crate::sync::remote_replaced(&self.store)
     }
 
     /// After `RemoteReplaced`: take the remote's history, keeping or

@@ -76,6 +76,11 @@ const OTHER_KEY_ENTRIES: &[(&str, &str)] = &[
     ("archive/university", "Lecture-hall-2009\nlogin: s0912345\n"),
 ];
 
+/// How many entries the fixture store has, and how many of them are
+/// encrypted for the simulated key.
+pub const ENTRY_COUNT: usize = CARD_ENTRY_COUNT + OTHER_KEY_ENTRIES.len();
+pub const CARD_ENTRY_COUNT: usize = ENTRIES.len();
+
 /// Entries named without a domain, for the AutoFill harness only
 /// ([`write_name_match_entries`]), so the shared fixture stays as it is.
 const NAME_MATCH_ENTRIES: &[(&str, &str)] = &[

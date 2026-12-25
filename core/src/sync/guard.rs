@@ -19,18 +19,9 @@ use crate::PawError;
 use crate::path::{GPG_ID, SCHEMES, folded, is_gpg_id_alias, unsafe_part};
 use crate::remote::{RefusedPath, RefusedReason};
 
-/// The repository contains something paw will not check out.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Refused(pub Vec<RefusedPath>);
-
 /// Folders this deep or deeper are refused: no store needs them, and a crafted
 /// tree could otherwise make the walk very long.
 const MAX_DEPTH: usize = 32;
-impl From<Refused> for super::SyncError {
-    fn from(refused: Refused) -> Self {
-        crate::remote::RemoteFailure::RefusedContent { paths: refused.0 }.into()
-    }
-}
 
 const TREE: i32 = 0o040000;
 const BLOB: i32 = 0o100644;
@@ -140,19 +131,20 @@ pub(crate) fn check_tree(repo: &Repository, tree: Oid) -> Result<Vec<RefusedPath
     Ok(refused)
 }
 
-/// [`check_tree`], failing if it refuses anything.
+/// [`check_tree`] for a tree paw is about to commit or move to, failing if
+/// it refuses anything.
 pub(crate) fn refuse(repo: &Repository, tree: Oid) -> Result<(), CheckError> {
     let refused = check_tree(repo, tree)?;
-    if refused.is_empty() { Ok(()) } else { Err(CheckError::Refused(Refused(refused))) }
+    if refused.is_empty() { Ok(()) } else { Err(CheckError::Refused(refused)) }
 }
 
-/// [`refuse`] for `commit`'s tree.
-pub(crate) fn check_commit(repo: &Repository, commit: Oid) -> Result<(), CheckError> {
-    refuse(repo, repo.find_commit(commit)?.tree_id())
+/// [`check_tree`] for `commit`'s tree.
+pub(crate) fn check_commit(repo: &Repository, commit: Oid) -> Result<Vec<RefusedPath>, git2::Error> {
+    check_tree(repo, repo.find_commit(commit)?.tree_id())
 }
 
 pub(crate) enum CheckError {
-    Refused(Refused),
+    Refused(Vec<RefusedPath>),
     Git(git2::Error),
 }
 
@@ -162,11 +154,10 @@ impl From<git2::Error> for CheckError {
     }
 }
 
-/// A change paw is making refused, rather than something the remote holds.
 impl From<CheckError> for crate::fault::Fault {
     fn from(error: CheckError) -> Self {
         match error {
-            CheckError::Refused(Refused(paths)) => Self::Refused { paths },
+            CheckError::Refused(paths) => Self::Refused { paths },
             CheckError::Git(error) => super::git_err(error).into(),
         }
     }
@@ -174,13 +165,9 @@ impl From<CheckError> for crate::fault::Fault {
 
 impl From<CheckError> for super::SyncError {
     fn from(error: CheckError) -> Self {
-        match error {
-            CheckError::Refused(refused) => refused.into(),
-            CheckError::Git(error) => super::git_err(error).into(),
-        }
+        crate::fault::Fault::from(error).into()
     }
 }
-
 
 /// Settings libgit2 reads from the repository's own configuration, and
 /// the value paw needs.
@@ -249,12 +236,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
-
-    /// Whether two names collide under any of [`folded`]'s schemes.
-    fn same(a: &str, b: &str) -> bool {
-        let (a, b) = (folded(a), folded(b));
-        (0..SCHEMES).any(|scheme| a[scheme] == b[scheme])
-    }
+    use crate::path::same_file;
 
     /// Pairs a case- or normalisation-insensitive file system may take for
     /// one name; lower-casing alone misses most of them.
@@ -276,10 +258,10 @@ mod tests {
     #[test]
     fn folding_matches_case_and_normalisation() {
         for (a, b) in ONE_NAME {
-            assert!(same(a, b), "{a:?} {b:?}");
+            assert!(same_file(a, b), "{a:?} {b:?}");
         }
-        assert!(!same("a.", "a"));
-        assert!(!same("caf\u{e9}", "cafe"));
+        assert!(!same_file("a.", "a"));
+        assert!(!same_file("caf\u{e9}", "cafe"));
     }
 
     /// A tree of `(path, mode)` built through an index, so any names go.
@@ -352,47 +334,68 @@ mod tests {
         (dir, repo)
     }
 
+    /// Hardened repositories, one made by paw and one libgit2 made that paw
+    /// opened.
+    fn hardened_repos() -> [(tempfile::TempDir, Repository); 2] {
+        let (dir, unhardened) = new_repo(false);
+        // On by default in libgit2, so off here to see paw turn it on.
+        unhardened.config().unwrap().set_bool("core.protectNTFS", false).unwrap();
+        drop(unhardened);
+        let opened = open(dir.path()).unwrap();
+        [new_repo(true), (dir, opened)]
+    }
+
     /// Checks out a tree of `(path, mode, contents)` straight through
     /// libgit2, bypassing [`check_tree`]: what the settings alone do.
     fn checkout_files(repo: &Repository, files: &[(&str, i32, &[u8])]) -> Result<(), git2::Error> {
-        let mut index = git2::Index::new()?;
-        for (path, mode, contents) in files {
-            let blob = repo.blob(contents)?;
-            index.add(&crate::sync::history::index_entry(path, blob, *mode as u32))?;
-        }
-        let tree = repo.find_tree(index.write_tree_to(repo)?)?;
+        let tree = repo.find_tree(raw_tree(repo, files))?;
         repo.checkout_tree(tree.as_object(), Some(&mut checkout()))
+    }
+
+    /// The tree written straight into the object database, as a fetch
+    /// brings it: libgit2 refuses to build one with some of these names.
+    fn raw_tree(repo: &Repository, files: &[(&str, i32, &[u8])]) -> Oid {
+        let mut entries: Vec<(String, i32, Oid)> = Vec::new();
+        for (path, mode, contents) in files {
+            entries.push(match path.split_once('/') {
+                Some((folder, rest)) => (folder.into(), TREE, raw_tree(repo, &[(rest, *mode, contents)])),
+                None => ((*path).into(), *mode, repo.blob(contents).unwrap()),
+            });
+        }
+        let mut bytes = Vec::new();
+        for (name, mode, id) in entries {
+            bytes.extend_from_slice(format!("{mode:o} {name}\0").as_bytes());
+            bytes.extend_from_slice(id.as_bytes());
+        }
+        repo.odb().unwrap().write(git2::ObjectType::Tree, &bytes).unwrap()
     }
 
     #[test]
     fn a_link_is_checked_out_as_a_plain_file() {
-        for hardened in [false, true] {
-            let (dir, repo) = new_repo(hardened);
-            checkout_files(&repo, &[("up", LINK, b"..")]).unwrap();
-            let up = std::fs::symlink_metadata(dir.path().join("up")).unwrap();
-            // Without the settings libgit2 makes the link (this is Linux).
-            assert_eq!(up.is_symlink(), !hardened, "hardened: {hardened}");
-        }
-        let (dir, repo) = new_repo(true);
+        let (dir, repo) = new_repo(false);
         checkout_files(&repo, &[("up", LINK, b"..")]).unwrap();
-        assert_eq!(std::fs::read(dir.path().join("up")).unwrap(), b"..");
+        assert!(dir.path().join("up").is_symlink(), "libgit2 alone makes the link on Linux");
+
+        for (dir, repo) in hardened_repos() {
+            checkout_files(&repo, &[("up", LINK, b"..")]).unwrap();
+            assert!(!dir.path().join("up").is_symlink());
+            assert_eq!(std::fs::read(dir.path().join("up")).unwrap(), b"..");
+        }
     }
 
     #[test]
     fn hfs_and_ntfs_spellings_of_dot_git_are_refused_by_checkout() {
-        for name in [".g\u{200c}it/config", ".gi\u{feff}t/config"] {
+        const HFS: [&str; 2] = [".g\u{200c}it/config", ".gi\u{feff}t/config"];
+        for name in HFS {
             let (dir, repo) = new_repo(false);
             checkout_files(&repo, &[(name, BLOB, b"[core]\n")]).unwrap();
             assert!(dir.path().join(name).exists(), "libgit2 alone writes {name:?} on Linux");
-
-            let (dir, repo) = new_repo(true);
-            assert!(checkout_files(&repo, &[(name, BLOB, b"[core]\n")]).is_err(), "{name:?}");
-            assert!(!dir.path().join(name).exists(), "{name:?}");
         }
-        for name in ["GIT~1/config", ".git./config"] {
-            let (dir, repo) = new_repo(true);
-            assert!(checkout_files(&repo, &[(name, BLOB, b"[core]\n")]).is_err(), "{name:?}");
-            assert!(!dir.path().join(name).exists(), "{name:?}");
+        for name in HFS.into_iter().chain(["GIT~1/config", ".git./config"]) {
+            for (dir, repo) in hardened_repos() {
+                assert!(checkout_files(&repo, &[(name, BLOB, b"[core]\n")]).is_err(), "{name:?}");
+                assert!(!dir.path().join(name).exists(), "{name:?}");
+            }
         }
     }
 
@@ -409,10 +412,11 @@ mod tests {
             let unprotected = std::fs::read(dir.path().join("web/a.gpg")).unwrap();
             assert_ne!(unprotected, ciphertext, "libgit2 alone rewrites the entry for {attributes:?}");
 
-            let (dir, repo) = new_repo(true);
-            checkout_files(&repo, &files[..1]).unwrap();
-            checkout_files(&repo, &files).unwrap();
-            assert_eq!(std::fs::read(dir.path().join("web/a.gpg")).unwrap(), ciphertext, "{attributes:?}");
+            for (dir, repo) in hardened_repos() {
+                checkout_files(&repo, &files[..1]).unwrap();
+                checkout_files(&repo, &files).unwrap();
+                assert_eq!(std::fs::read(dir.path().join("web/a.gpg")).unwrap(), ciphertext, "{attributes:?}");
+            }
         }
     }
 
@@ -431,18 +435,5 @@ mod tests {
         assert_eq!(mode & 0o111, 0, "{mode:o}");
         assert!(check_tree(&repo, tree.id()).unwrap().is_empty());
         crate::sync::history::ensure_clean(&repo).unwrap();
-    }
-
-    #[test]
-    fn opening_an_existing_copy_applies_the_settings() {
-        let (dir, repo) = new_repo(false);
-        drop(repo);
-        let repo = open(dir.path()).unwrap();
-        let config = repo.config().unwrap().snapshot().unwrap();
-        assert_eq!(config.get_bool("core.symlinks").ok(), Some(false));
-        assert_eq!(config.get_bool("core.protectHFS").ok(), Some(true));
-        assert_eq!(config.get_bool("core.protectNTFS").ok(), Some(true));
-        let attributes = std::fs::read_to_string(dir.path().join(".git/info/attributes")).unwrap();
-        assert_eq!(attributes, ATTRIBUTES);
     }
 }

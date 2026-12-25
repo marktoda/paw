@@ -13,22 +13,22 @@ mod session;
 mod signer;
 mod task;
 mod touch;
-pub mod touch_clock;
+mod touch_clock;
 mod wire;
 
 use std::time::Duration;
 
-pub use card::{CardConnection, CardInfo, ConnectionError, KeySlot, KeyTouch};
+pub use card::{CardConnection, CardInfo, ConnectionError, KeyTouch};
 pub use enrolment::{KeyIdentity, KeyMismatch};
 pub use kdf::PinKdfStatus;
 pub use keylog::{KeyLogLine, clear_key_log, key_log, key_log_text};
 pub use port::KeyPort;
 pub(crate) use decrypt::Plan;
-pub(crate) use session::{FirstStage, Halt, PinPrompt};
+pub(crate) use session::{FirstStage, PinPrompt};
 pub(crate) use signer::authenticate;
 pub(crate) use task::TaskSide;
-pub use session::KeySession;
-pub use signer::{SessionSigner, SignFailure, SshSigner};
+pub use session::{Halt, KeySession};
+pub use signer::{SessionSigner, SshSigner};
 
 /// paw forgets the PIN once it has spent this long in the background
 /// (owner's decision; locking the phone alone does not count).
@@ -104,8 +104,9 @@ pub enum KeyError {
     /// Found before the PIN or a touch was asked for.
     #[error("not for this key: {recipients:?}")]
     NotForThisKey { recipients: Vec<crate::recipients::Recipient> },
-    /// The key plugged in is not the one the store was set up with. Found
-    /// before any PIN reached it.
+    /// The key plugged in is not the one the store was set up with or,
+    /// during setup, not the one setup read first. Found before any PIN
+    /// reached it.
     #[error("{}", enrolment::mismatch_message(.mismatch))]
     DifferentKey { mismatch: Box<KeyMismatch> },
     #[error("this key has no decryption key")]
@@ -116,10 +117,17 @@ pub enum KeyError {
     /// and paw logs in with Ed25519 only.
     #[error("this key's authentication key is {algorithm}, not Ed25519")]
     AuthenticationKeyNotEd25519 { algorithm: String },
-    /// The entry file could not be read or parsed, or did not decrypt to
-    /// text. `detail` never holds entry contents.
+    /// paw cannot follow the key's PIN KDF. The key was sent no PIN.
+    #[error("this key uses a PIN setting (KDF) that paw doesn't support yet: {detail}")]
+    PinKdfUnsupported { detail: String },
+    /// The entry file could not be read or parsed. `detail` never holds
+    /// entry contents.
     #[error("the entry can't be read: {detail}")]
     EntryUnreadable { detail: String },
+    /// The entry decrypted, to something that is not text (a photo, a key
+    /// file). See [`crate::PawError::NotText`].
+    #[error("{}", crate::PawError::NotText)]
+    NotText,
     /// The key worked, but the entry did not open with what it produced
     /// (an entry with hidden recipients that is for another key).
     #[error("this key couldn't open the entry: {detail}")]

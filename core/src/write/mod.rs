@@ -1,8 +1,9 @@
 //! Adding, editing, deleting, renaming and moving entries.
 //!
 //! Every change is one local commit of one entry, worded the way `pass`
-//! words it, made by one commit path (`commit::commit_edits`) that moves the
-//! branch through [`crate::sync`]'s history. None of it
+//! words it. `commit::commit_edits` builds the commits and moves the branch
+//! to them as a sync does (`sync::history::move_branch`): the files first,
+//! the branch last, and everything put back if either fails. None of it
 //! needs the key, the PIN or the network: encrypting needs only public
 //! keys, pinned on this device ([`keyring`]). The commits are exactly what
 //! the "not yet pushed" queue lists and what integrate replays.
@@ -26,7 +27,7 @@ use rand::rngs::OsRng;
 
 use crate::fault::Fault;
 pub use commit::Author;
-pub(crate) use commit::{TreeEdit, commit_edits};
+pub(crate) use commit::{NewCommit, TreeEdit, commit_edits};
 pub use draft::{Draft, DraftField, DraftProblem, EntryDraft};
 pub use keyring::{FolderRecipients, Keyring, LineStatus, RecipientLine};
 pub use ops::{Deleted, FollowUp, FollowUpFailure, Saved, StoreWriter, WriteStore};
@@ -45,7 +46,8 @@ pub enum WriteError {
     MissingRecipients { gpg_id: String, missing: Vec<String> },
     /// Who can open entries here differs from what was accepted: the
     /// governing `.gpg-id` is another file or has other lines. The person
-    /// has to accept it first.
+    /// has to accept it first. Accepting fails with it too, if the lines are
+    /// no longer the ones shown (`before`).
     #[error("who can open these passwords changed ({gpg_id}); review it before saving here")]
     RecipientsChanged { gpg_id: String, before: Vec<String>, after: Vec<String> },
     /// Setup has not recorded who can open this store yet.

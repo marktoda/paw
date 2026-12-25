@@ -12,9 +12,11 @@ final class StoreRootModel {
         case home(AppModel)
         /// The store on this iPhone could not be opened: the raw error for
         /// "Details", the changes that setting up again would lose (`nil`
-        /// when they can't be counted), whether it was only busy, and
-        /// whether the iPhone may only have been locked.
-        case failed(detail: String, unpushed: Int?, busy: Bool, mayBeLocked: Bool)
+        /// when they can't be counted), and whether the iPhone may only have
+        /// been locked.
+        case failed(detail: String, unpushed: Int?, mayBeLocked: Bool)
+        /// Another part of paw held the store for too long. Nothing is wrong.
+        case busy
         /// The store could not be read while the iPhone is locked: iOS
         /// launched paw in the background, or the phone locked mid-open.
         /// Nothing is wrong; it opens again once the phone is unlocked.
@@ -64,7 +66,7 @@ final class StoreRootModel {
     /// phone is unlocked, or when paw comes to the front.
     func retryAfterUnlock() {
         switch phase {
-        case .failed, .waitingForUnlock: route()
+        case .failed, .busy, .waitingForUnlock: route()
         case .setup, .home: break
         }
     }
@@ -76,10 +78,10 @@ final class StoreRootModel {
         gitHub = GitHubSignInSource.access(stateDir: base.location.stateDir)
         do {
             if let refused = platform.protectedDataRefusal() { throw refused }
-            let setup = try Setup.open(stateDir: base.location.stateDir.path)
-            if case .done = setup.state() {
+            if base.location.isSetUp {
                 openHome()
             } else {
+                let setup = try Setup.open(stateDir: base.location.stateDir.path)
                 phase = .setup(makeSetup(setup, base))
             }
         } catch {
@@ -114,9 +116,13 @@ final class StoreRootModel {
     }
 
     private func showFailure(_ error: Error, detail: String) {
+        guard !isStoreBusy(error) else {
+            phase = .busy
+            return
+        }
         let stateDir = reachableLocation?.stateDir
         phase = .failed(
-            detail: detail, unpushed: Self.unpushed(stateDir: stateDir), busy: isStoreBusy(error),
+            detail: detail, unpushed: Self.unpushed(stateDir: stateDir),
             mayBeLocked: ProtectedData.mayBeLocked(error, stateDir: stateDir))
     }
 
@@ -148,8 +154,6 @@ final class StoreRootModel {
                 stateDir: stateDir, copies: copies, clock: platform.clock,
                 pasteboardLifetime: platform.pasteboardLifetime, keyPort: base.keyPort,
                 keys: platform.keys,
-                writing: StoreSession.Writing(
-                    writer: StoreWriter.open(stateDir: stateDir), sync: Result { try StoreSync.open(stateDir: stateDir) }),
                 gitHub: gitHub,
                 autoFill: AutoFillSuggestions(stateDir: stateDir),
                 setUp: SetUpStore(location: location, remove: { [weak self] in self?.removeStore() })))
@@ -169,36 +173,32 @@ final class StoreRootModel {
         if case .home(let model) = phase {
             model.lockNow()
         }
-        let problems = wipeAndRestart()
-        if let keychain = problems.keychain {
-            return "paw couldn't delete the Face ID keys from the keychain: \(describe(keychain))"
-        }
-        return problems.files.map { "paw couldn't delete the store: \($0.localizedDescription)" }
+        return wipeAndRestart().map { "paw couldn't delete the store: \($0.localizedDescription)" }
     }
 
     /// "Start setup again" after the host's identity changed, and "Delete
     /// and set up again" when the store could not be opened.
     func startOver() {
-        if let files = wipeAndRestart().files {
-            showFailure(files, detail: "paw couldn't delete the store: \(files.localizedDescription)")
+        if let error = wipeAndRestart() {
+            showFailure(error, detail: "paw couldn't delete the store: \(error.localizedDescription)")
         }
     }
 
     /// Wipes everything the store left on this iPhone, then setup again.
     /// Without the store's folders only what lies outside them goes.
-    private func wipeAndRestart() -> StoreWipe.Problems {
+    /// Returns why the files could not be deleted or the folders made
+    /// again, and then setup has not started.
+    private func wipeAndRestart() -> Error? {
         let location = reachableLocation
         let platform = platform
-        var problems = StoreWipe.wipe(location, keyPort: base?.keyPort, resetKeychain: { try platform.resetKeychain() })
-        guard problems.files == nil else { return problems }
         do {
+            try StoreWipe.wipe(location, keyPort: base?.keyPort, resetKeychain: { try platform.resetKeychain() })
             try location?.prepare()
         } catch {
-            problems.files = error
-            return problems
+            return error
         }
         route()
-        return problems
+        return nil
     }
 }
 
@@ -207,39 +207,27 @@ final class StoreRootModel {
 /// be opened.
 @MainActor
 enum StoreWipe {
-    struct Problems {
-        var keychain: Error?
-        var files: Error?
-    }
-
-    /// The folders go only with a `location`. `keyPort` forgets the PIN
-    /// and the enrolled key; `resetKeychain` deletes the Face ID copies'
+    /// The folders go only with a `location`; throws if they can't be
+    /// deleted, with everything else gone. `keyPort` forgets the PIN and
+    /// the enrolled key; `resetKeychain` deletes the Face ID copies'
     /// keychain items (`Platform.resetKeychain`).
-    static func wipe(_ location: StoreLocation?, keyPort: KeyPort?, resetKeychain: () throws -> Void) -> Problems {
-        var problems = Problems()
+    static func wipe(_ location: StoreLocation?, keyPort: KeyPort?, resetKeychain: () throws -> Void) throws {
         // Drops the PIN at once; the card is de-verified on the session's
         // own thread, never here on the main thread.
         keyPort?.session()?.forgetPin()
         keyPort?.setEnrolledKey(key: nil)
-        do {
-            try resetKeychain()
-        } catch {
-            problems.keychain = error
-        }
+        // Left behind, the keys open nothing: they only unwrap data keys
+        // kept in the copies' files (core/src/copies/format.rs).
+        try? resetKeychain()
         _ = CredentialIdentities.submit(.clear)
         LegacyStore.remove()
         BackgroundRefresh.forgetLastRun()
-        guard let location else { return problems }
+        guard let location else { return }
         LastChecked.forget(repoDir: location.repoDir.path)
         // Gone with the folder below too; cleared first in case that fails.
         try? SitePairings.open(stateDir: location.stateDir.path).clearPairings(entry: nil)
         try? OneTimeCodeEntries.open(stateDir: location.stateDir.path).clear()
-        do {
-            try location.removeAll()
-        } catch {
-            problems.files = error
-        }
-        return problems
+        try location.removeAll()
     }
 }
 
@@ -288,10 +276,12 @@ private struct StoreRootContent: View {
                 SetupFlowView(model: model, gitHub: root.gitHub)
             case .home(let model):
                 RootView(model: model)
-            case .failed(let detail, let unpushed, let busy, let mayBeLocked):
+            case .failed(let detail, let unpushed, let mayBeLocked):
                 StoreProblemView(
-                    detail: detail, unpushed: unpushed, busy: busy, mayBeLocked: mayBeLocked,
+                    detail: detail, unpushed: unpushed, mayBeLocked: mayBeLocked,
                     retry: { root.route() }, startOver: { root.startOver() })
+            case .busy:
+                StoreBusyView(retry: { root.route() })
             case .waitingForUnlock:
                 WaitingForUnlockView()
             }
@@ -348,6 +338,36 @@ private struct WaitingForUnlockView: View {
     }
 }
 
+/// The store is busy: this waits and tries again, and never offers to delete
+/// anything.
+private struct StoreBusyView: View {
+    let retry: () -> Void
+
+    var body: some View {
+        VStack(spacing: PawMetrics.Spacing.l) {
+            ProgressView()
+            Text(StoreBusyWords.line)
+                .font(PawFont.subheadline)
+                .foregroundStyle(PawColor.labelSecondary)
+            Button("Try again", action: retry)
+                .buttonStyle(.pawSecondary)
+                .accessibilityIdentifier("store-retry")
+        }
+        .padding(PawMetrics.Spacing.l)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(PawColor.bg.ignoresSafeArea())
+        .accessibilityIdentifier("store-busy")
+        .task {
+            // Leaving this screen cancels the task, which ends the loop.
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if Task.isCancelled { break }
+                retry()
+            }
+        }
+    }
+}
+
 /// The store could not be opened. Say what happened in words, keep the
 /// library's text under Details, and offer the ways out: try again, or set
 /// up again after an inline confirmation that says what would be lost.
@@ -356,9 +376,6 @@ private struct StoreProblemView: View {
     /// Changes saved on this iPhone and not sent: lost by setting up again.
     /// `nil` when they couldn't be counted.
     let unpushed: Int?
-    /// Another part of paw held the store for too long. Nothing is broken, so
-    /// this never offers to delete anything: it waits and tries again.
-    let busy: Bool
     /// The phone may only have been locked. The store is probably fine, so
     /// this never offers to delete it either.
     let mayBeLocked: Bool
@@ -368,34 +385,6 @@ private struct StoreProblemView: View {
     @State private var confirming = false
 
     var body: some View {
-        if busy {
-            VStack(spacing: PawMetrics.Spacing.l) {
-                ProgressView()
-                Text(StoreBusyWords.line)
-                    .font(PawFont.subheadline)
-                    .foregroundStyle(PawColor.labelSecondary)
-                Button("Try again", action: retry)
-                    .buttonStyle(.pawSecondary)
-                    .accessibilityIdentifier("store-retry")
-            }
-            .padding(PawMetrics.Spacing.l)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(PawColor.bg.ignoresSafeArea())
-            .accessibilityIdentifier("store-busy")
-            .task {
-                // Leaving this screen cancels the task, which ends the loop.
-                while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                    if Task.isCancelled { break }
-                    retry()
-                }
-            }
-        } else {
-            problemBody
-        }
-    }
-
-    private var problemBody: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: PawMetrics.Spacing.l) {
                 ErrorRow(

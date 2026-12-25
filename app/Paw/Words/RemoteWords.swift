@@ -85,14 +85,15 @@ func addressNoticeWords(_ notice: AddressNotice) -> String {
 }
 
 /// "the remote contains something paw will not check out: up (it is a
-/// symbolic link)", naming the first five paths.
+/// symbolic link)".
 func refusedMessage(_ paths: [RefusedPath]) -> String {
+    "the remote contains something paw will not check out: " + refusedNames(paths)
+}
+
+/// "up (it is a symbolic link)", the first five paths.
+private func refusedNames(_ paths: [RefusedPath]) -> String {
     let named = paths.prefix(namedAtMost).map { "\($0.path) (\(refusedWords($0)))" }
-    var message = "the remote contains something paw will not check out: " + named.joined(separator: "; ")
-    if let more = andMore(paths.count) {
-        message += "; " + more
-    }
-    return message
+    return (named + [andMore(paths.count)].compactMap { $0 }).joined(separator: "; ")
 }
 
 /// What went wrong underneath a step, as one line under Details.
@@ -100,7 +101,7 @@ func faultDetail(_ fault: Fault) -> String {
     switch fault {
     case .storeBusy: StoreBusyWords.line
     case .remote(let failure): remoteDetail(failure)
-    case .refused(let paths): "not a safe name for an entry: " + refusedMessage(paths)
+    case .refused(let paths): "not a safe name for an entry: " + refusedNames(paths)
     case .local(let detail): detail
     }
 }
@@ -173,6 +174,16 @@ enum HostKeyWords {
 
     static func presented(_ key: String) -> String {
         "It presented \(key)"
+    }
+
+    /// Under `hostIdentityChanged`: what it can mean, and what to do. Only a
+    /// key the person trusted can be given up, by `forgetting`; a bundled
+    /// host's can't.
+    static func changed(host: String, bundled: Bool, forgetting: String) -> String {
+        let advice = bundled
+            ? "\(host)'s real keys are built into paw, so this isn't \(host). Try another network."
+            : "If the server's admin confirms the new fingerprint, \(forgetting)."
+        return "This can mean someone is intercepting the connection. Nothing was sent. \(advice)"
     }
 }
 

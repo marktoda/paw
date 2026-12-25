@@ -1,27 +1,18 @@
 //! Matching entries named without a domain (`bankofamerica`) to sites, and
 //! the pairings that say which domains such an entry has been filled on.
 
+#[path = "support/entries.rs"]
+mod entries;
+
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
+use entries::entries;
 use paw_core::store::PassStore;
 use paw_core::files::layout::SITE_PAIRINGS;
 use paw_core::store::pairings::{MAX_ENTRIES, MAX_SITES, PairedSite, Pairing, SitePairings};
 use paw_core::store::service::{MatchKind, NamePairing, match_site, name_key, site_name};
-use paw_core::store::tree::EntryRef;
-
-fn entries(paths: &[&str]) -> Vec<EntryRef> {
-    let mut out: Vec<EntryRef> = paths
-        .iter()
-        .map(|path| {
-            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-            EntryRef { path: (*path).into(), name: name.into(), folder: folder.into() }
-        })
-        .collect();
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    out
-}
 
 /// Entries named the many ways people name them.
 const STORE: &[&str] = &[

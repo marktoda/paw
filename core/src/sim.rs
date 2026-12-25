@@ -589,8 +589,8 @@ impl SimulatedKey {
                 }
                 let expected = match &state.kdf {
                     Some(object) => crate::key::kdf::PinKdf::parse(object)
-                        .derive(state.pin.as_bytes())
-                        .map_err(|_| apdu::SW_NO_DIAGNOSIS)?,
+                        .map_err(|_| apdu::SW_NO_DIAGNOSIS)?
+                        .derive(state.pin.as_bytes()),
                     None => zeroize::Zeroizing::new(state.pin.as_bytes().to_vec()),
                 };
                 if data == expected.as_slice() {

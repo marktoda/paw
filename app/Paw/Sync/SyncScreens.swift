@@ -5,7 +5,8 @@ struct SyncRouteScreen: View {
     let route: SyncRoute
 
     var body: some View {
-        if let edits = model.storeSession.edits, let syncing = model.storeSession.syncing {
+        // Every way here is from a sync model.
+        if let syncing = model.storeSession.syncing {
             switch route {
             case .heldBack:
                 HeldBackScreen(model: model, syncing: syncing)
@@ -14,14 +15,10 @@ struct SyncRouteScreen: View {
             case .replaced:
                 ReplacedScreen(model: model, syncing: syncing)
             case .review(let folder):
-                RecipientsReviewScreen(edits: edits, folder: folder) {
+                RecipientsReviewScreen(edits: model.storeSession.edits, folder: folder) {
                     model.leave(.sync(.review(folder: folder)))
                 }
             }
-        } else {
-            EmptyState(
-                symbol: PawSymbol.synced, title: "Nothing to sync",
-                message: "This store has no address to sync with.")
         }
     }
 }
@@ -59,6 +56,8 @@ struct HeldBackScreen: View {
     let model: AppModel
     let syncing: SyncModel
     @State private var confirming: String?
+    /// The change whose discard failed last, and why.
+    @State private var failed: (change: String, why: String)?
 
     var body: some View {
         List {
@@ -95,6 +94,16 @@ struct HeldBackScreen: View {
         .navigationBarTitleDisplayMode(.large)
     }
 
+    private func discard(_ item: HeldBack) {
+        confirming = nil
+        failed = nil
+        do {
+            try syncing.queue.discard(item.id)
+        } catch {
+            failed = (item.id, describe(error))
+        }
+    }
+
     private func heldBackNote(_ item: HeldBack) -> String? {
         switch item.list {
         case .accepted: syncing.reencryptLeft[item.entry].flatMap(reencryptWords)
@@ -127,6 +136,10 @@ struct HeldBackScreen: View {
                     model.show(.sync(.review(folder: folder)))
                 }
             }
+            if let failed, failed.change == item.id {
+                ErrorRow(kind: .error, problem: "Not discarded", nextStep: failed.why)
+                    .pawListRow()
+            }
             if confirming == item.id {
                 InlineConfirmRow(
                     question: "Discard this change to \(entry.name)?",
@@ -134,8 +147,7 @@ struct HeldBackScreen: View {
                     confirmTitle: "Discard", cancelTitle: "Keep",
                     identifier: "held-back-discard-\(entry.name)",
                     onConfirm: {
-                        confirming = nil
-                        syncing.queue.discard(item.id)
+                        discard(item)
                     },
                     onCancel: { confirming = nil })
                     .pawListRow()

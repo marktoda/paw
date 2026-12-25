@@ -152,7 +152,8 @@ pub fn entropy_bits(policy: &PasswordPolicy) -> Result<f64, PolicyError> {
     Ok(all + fraction.log2())
 }
 
-/// The Generate button's fixed settings.
+/// The settings the entry form's generator starts with; the person can
+/// change each of them there.
 #[uniffi::export]
 pub fn default_password_policy() -> PasswordPolicy {
     PasswordPolicy::default()

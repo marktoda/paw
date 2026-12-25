@@ -5,10 +5,9 @@
 //! fetches, integrates and pushes once more, still on the same connection.
 //! A refresh only fetches and integrates.
 
-use super::integrate::{self, IntegrateReport, Integration, Plan, Replaced};
+use super::integrate::{self, IntegrateReport, Integration};
 use super::transport::{ConnectError, Connection, Remote};
 use super::{OpenStore, PushError, SyncError, TransferCallback, fetch_branches, push_tip};
-use crate::key::KeyError;
 use crate::remote::RemoteFailure;
 use crate::lock::{Exclusive, Shared, StoreDirs};
 use crate::key::{Halt, SshSigner};
@@ -22,7 +21,7 @@ pub enum SyncState {
     Waiting { unpushed: u32 },
     /// The remote's history was replaced. Nothing here was changed; ask the
     /// person, then call `accept_replaced_remote`.
-    RemoteReplaced { replaced: Replaced },
+    RemoteReplaced,
 }
 
 impl SyncState {
@@ -38,9 +37,6 @@ pub struct SyncReport {
     pub integration: IntegrateReport,
     /// Local changes the remote now has.
     pub pushed: u32,
-    /// The first push was refused because the remote moved, and it was
-    /// fetched, integrated and pushed again.
-    pub retried: bool,
 }
 
 impl SyncReport {
@@ -49,23 +45,22 @@ impl SyncReport {
             state: SyncState::UpToDate,
             integration: IntegrateReport::default(),
             pushed: 0,
-            retried: false,
         }
     }
 
-    /// Integrates what was fetched into `store` as `plan` says, adding to
-    /// this report. Returns how many changes are waiting then, or `None` if
-    /// the remote's history was replaced (the state says so).
-    fn integrate(&mut self, held: &Exclusive, store: &OpenStore, plan: Plan) -> Result<Option<u32>, SyncError> {
-        match integrate::apply(held, store, plan)? {
+    /// Integrates what was fetched into `store`, adding to this report.
+    /// Returns how many changes are waiting then, or `None` if the remote's
+    /// history was replaced (the state says so).
+    fn integrate(&mut self, held: &Exclusive, store: &OpenStore) -> Result<Option<u32>, SyncError> {
+        match integrate::integrate(held, store)? {
             Integration::Integrated(this_round) => {
                 self.integration.absorb(this_round);
                 let waiting = waiting(held, store)?;
                 self.state = SyncState::waiting(waiting);
                 Ok(Some(waiting))
             }
-            Integration::RemoteReplaced(replaced) => {
-                self.state = SyncState::RemoteReplaced { replaced };
+            Integration::RemoteReplaced => {
+                self.state = SyncState::RemoteReplaced;
                 Ok(None)
             }
         }
@@ -83,7 +78,7 @@ fn fetch_and_integrate(
     progress: Option<TransferCallback<'_>>,
 ) -> Result<(Option<u32>, Exclusive), SyncError> {
     let (_, held) = fetch_branches(connection, store, progress)?;
-    let waiting = report.integrate(&held, store, integrate::plan(&held, store)?)?;
+    let waiting = report.integrate(&held, store)?;
     Ok((waiting, held))
 }
 
@@ -105,7 +100,7 @@ fn reborrow<'b>(progress: &'b mut Option<TransferCallback<'_>>) -> Option<Transf
 ///
 /// Fails with the key's own error if the key did not sign the login, else
 /// with the sync's.
-pub(crate) fn run_until<E: From<KeyError> + From<Halt> + From<SyncError>>(
+pub(crate) fn run_until<E: From<Halt> + From<SyncError>>(
     remote: &Remote,
     signer: &dyn SshSigner,
     dirs: &StoreDirs,
@@ -116,8 +111,7 @@ pub(crate) fn run_until<E: From<KeyError> + From<Halt> + From<SyncError>>(
 ) -> Result<SyncReport, E> {
     let connection = match Connection::open(remote, signer) {
         Ok(connection) => connection,
-        Err(ConnectError::Key(error)) => return Err(error.into()),
-        Err(ConnectError::Cancelled) => return Err(Halt::Cancelled.into()),
+        Err(ConnectError::Halt(halt)) => return Err(halt.into()),
         Err(ConnectError::Fault(error)) => return Err(SyncError::from(error).into()),
     };
     let store = OpenStore::open(dirs).map_err(SyncError::from)?;
@@ -148,7 +142,7 @@ fn run_on(
     // transfer run without it; publishing the fetched refs, integrating,
     // counting and checking the waiting changes, and recording a push
     // run with it.
-    let pushing = if send { Some(store.dirs.lock().pushing(crate::lock::SEND_WAIT)?) } else { None };
+    let pushing = if send { Some(store.dirs.pushing(crate::lock::SEND_WAIT)?) } else { None };
     let (mut waiting, mut held) = fetch_and_integrate(connection, store, &mut report, reborrow(&mut progress))?;
     let Some(pushing) = pushing else {
         return Ok(Some(report));
@@ -177,7 +171,6 @@ fn run_on(
         if stop() {
             return Ok(None);
         }
-        report.retried = true;
         (waiting, held) = fetch_and_integrate(connection, store, &mut report, reborrow(&mut progress))?;
         round += 1;
     }
@@ -187,8 +180,8 @@ fn run_on(
 /// `crate::github`): integrates and reports exactly as a refresh does
 /// after its own fetch, so both paths give the same results for the same
 /// remote (recipients changed, replaced history, refused trees).
-pub(crate) fn integrate_fetched(held: &Exclusive, store: &OpenStore, plan: Plan) -> Result<SyncReport, SyncError> {
+pub(crate) fn integrate_fetched(held: &Exclusive, store: &OpenStore) -> Result<SyncReport, SyncError> {
     let mut report = SyncReport::new();
-    report.integrate(held, store, plan)?;
+    report.integrate(held, store)?;
     Ok(report)
 }

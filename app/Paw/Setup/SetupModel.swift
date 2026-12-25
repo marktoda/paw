@@ -122,8 +122,8 @@ final class SetupModel {
     private(set) var whoCanOpenUnread = false
     /// Hex fingerprint of the key's SSH key, once read this launch.
     private(set) var sshFingerprint: String?
-    /// "Set up", Plug in or Try again asked for the key to be read: the
-    /// next read that works is setup's first step.
+    /// "Set up", Try again or coming back to Plug in asked for the key to
+    /// be read: the next read that works is setup's first step.
     @ObservationIgnored private var readingKey = false
     /// The entry the last check opens, as its task says: the key sheet's
     /// words name it.
@@ -170,13 +170,13 @@ final class SetupModel {
     /// Why the key in could not be read (its session not opened), or that
     /// this iPhone can't read one, for the Plug in screen.
     var attachProblem: KeyErrorWords? {
-        reader.problemWords(table: .app)
+        reader.problemWords(table: .setup)
     }
 
     /// The key was read, or reading it failed. On Plug in, a key read is
-    /// setup's first step: a key coming in, or "Set up", Plug in and Try
-    /// again asking for it. Elsewhere (a relaunch past the first step) the
-    /// session is only opened, so the key sheet finds it.
+    /// setup's first step: a key coming in, or one asked for (`readKey`).
+    /// Elsewhere (a relaunch past the first step) the session is only
+    /// opened, so the key sheet finds it.
     private func keyWasRead(_ read: Result<KeySession, Error>) {
         let asked = readingKey
         readingKey = false
@@ -269,6 +269,11 @@ final class SetupModel {
         storeAddressHost(address: addressSet)
     }
 
+    /// The address set is GitHub's, by either of its SSH hosts.
+    var onGitHub: Bool {
+        isGithubAddress(address: addressSet)
+    }
+
     /// The address setup has, else the one typed.
     private var addressSet: String {
         switch state {
@@ -284,7 +289,8 @@ final class SetupModel {
         return readStoreAddress(text: trimmedAddress)
     }
 
-    /// "Set up" on the welcome screen: on to the key.
+    /// "Set up" on the welcome screen: on to the key. The one way to Plug
+    /// in, so the key is read here.
     func begin() {
         problem = nil
         started = true
@@ -464,7 +470,8 @@ final class SetupModel {
             case .address: connectToHost()
             case .plugIn: readKey()
             case .keyNotAccepted: checkAgain()
-            default: break
+            // Their own button is the retry.
+            case .welcome, .yourKey, .confirmHost, .done: break
             }
         }
     }
@@ -616,7 +623,7 @@ extension SetupModel {
                 return task
             },
             words: { [weak self] in
-                KeyErrorWords.Context(entry: self?.entryName ?? StoreWords.asEntry)
+                KeyErrorWords.Context(entry: self?.entryName ?? StoreWords.asEntry, table: .setup)
             },
             working: { [weak self] progress in
                 self?.working(purpose, progress) ?? ("", nil)

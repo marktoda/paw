@@ -119,7 +119,7 @@ struct SplitRootView: View {
         }
         return PawActions(
             search: { searchFocused = true },
-            add: edits.map { edits in unlessSheetUp { edits.startAdd(folder: model.splitFolder) } },
+            add: unlessSheetUp { edits.startAdd(folder: model.splitFolder) },
             check: syncing == nil || syncing?.running != nil ? nil : unlessSheetUp {
                 guard let syncing, syncing.running == nil else { return }
                 syncing.check()

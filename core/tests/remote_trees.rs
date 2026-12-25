@@ -311,7 +311,8 @@ fn a_local_name_that_collides_with_a_remote_one_is_not_replayed() {
 
     let result = steps::integrate(&dir.store);
 
-    assert_refusal_names(&refused_content(result), "web/bank.gpg", "replay");
+    let Err(SyncError::Fault { fault: Fault::Refused { paths } }) = result else { panic!("{result:?}") };
+    assert_refusal_names(&paths, "web/bank.gpg", "replay");
     assert_eq!(git(dir.path(), &["rev-parse", "HEAD"]), head);
     assert_eq!(queue::unpushed(&dir.store).unwrap().len(), 1);
     // The remote alone is fine; the collision is with this device's change.
@@ -377,43 +378,43 @@ fn a_folder_turned_into_a_link_under_a_waiting_change_is_refused() {
 
 const CASEFOLD_DIR: &str = "PAW_TEST_CASEFOLD_DIR";
 
-/// Runs `test` (this binary's test of that name) inside a user and mount
-/// namespace with a casefold tmpfs, or says why it cannot.
-fn in_casefold_namespace(test: &str) -> bool {
+/// Set in CI: there, a test that cannot have a casefold file system fails.
+const REQUIRE_CASEFOLD: &str = "PAW_TEST_REQUIRE_CASEFOLD";
+
+/// Runs the calling test again inside a user and mount namespace with a
+/// casefold tmpfs, or says why it cannot.
+fn again_on_a_casefold_file_system() {
+    // libtest names each test's thread after the test.
+    let test = std::thread::current().name().unwrap().to_owned();
     let mount = tempfile::tempdir().unwrap();
     let exe = std::env::current_exe().unwrap();
     let m = mount.path().display();
-    // 77: the namespace or the file system is not available here.
+    // 77: the file system is not available here.
     let script = format!(
         "mount -t tmpfs -o casefold tmpfs '{m}' || exit 77; mkdir '{m}/cf' && chattr +F '{m}/cf' || exit 77; \
          {CASEFOLD_DIR}='{m}/cf' exec '{}' --exact {test} --nocapture --test-threads=1",
         exe.display()
     );
+    let in_namespace = |command: &[&str]| std::process::Command::new("unshare").arg("-rm").args(command).output();
+    let said = |output: &std::process::Output| {
+        format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+    };
     // Some systems (GitHub's runners among them) forbid user namespaces.
-    let allowed = std::process::Command::new("unshare")
-        .args(["-rm", "true"])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false);
-    if !allowed {
-        eprintln!("skipped: user namespaces are not allowed here");
-        return false;
-    }
-    match std::process::Command::new("unshare").args(["-rm", "sh", "-c", &script]).status() {
-        Ok(status) if status.code() == Some(77) => {
-            eprintln!("skipped: no casefold tmpfs in a user namespace here");
-            false
+    let unavailable = match in_namespace(&["true"]) {
+        Err(e) => format!("unshare is not available: {e}"),
+        Ok(allowed) if !allowed.status.success() => format!("no user namespace here: {}", said(&allowed)),
+        Ok(_) => {
+            let ran = in_namespace(&["sh", "-c", &script]).unwrap();
+            if ran.status.code() != Some(77) {
+                assert!(ran.status.success(), "{test} failed on the casefold file system:\n{}", said(&ran));
+                assert!(said(&ran).contains("test result: ok. 1 passed;"), "{test} did not run:\n{}", said(&ran));
+                return;
+            }
+            format!("no casefold tmpfs in a user namespace here: {}", said(&ran))
         }
-        Ok(status) => {
-            assert!(status.success(), "the test failed on the casefold file system");
-            true
-        }
-        Err(e) => {
-            eprintln!("skipped: unshare is not available: {e}");
-            false
-        }
-    }
+    };
+    assert!(std::env::var_os(REQUIRE_CASEFOLD).is_none(), "{unavailable}");
+    eprintln!("skipped: {unavailable}");
 }
 
 fn commit_tree(repo: &Repository, parent: Option<Oid>, entries: &[(&str, Node)]) -> Oid {
@@ -427,7 +428,7 @@ fn commit_tree(repo: &Repository, parent: Option<Oid>, entries: &[(&str, Node)])
 #[test]
 fn a_pull_cannot_write_beside_the_store_on_a_casefold_file_system() {
     let Ok(base) = std::env::var(CASEFOLD_DIR) else {
-        in_casefold_namespace("a_pull_cannot_write_beside_the_store_on_a_casefold_file_system");
+        again_on_a_casefold_file_system();
         return;
     };
     // Inside the namespace, on the casefold file system.
@@ -500,7 +501,7 @@ fn a_pull_cannot_write_beside_the_store_on_a_casefold_file_system() {
 #[test]
 fn a_clone_on_a_casefold_file_system_writes_no_link() {
     let Ok(base) = std::env::var(CASEFOLD_DIR) else {
-        in_casefold_namespace("a_clone_on_a_casefold_file_system_writes_no_link");
+        again_on_a_casefold_file_system();
         return;
     };
     let card = card();

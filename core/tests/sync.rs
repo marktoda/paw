@@ -15,11 +15,11 @@ use paw_core::sim::remote::steps;
 use paw_core::key::KeyError;
 use paw_core::task::LoginPurpose;
 use paw_core::sim::SimulatedKey;
-use paw_core::key::{SignFailure, SshSigner};
+use paw_core::key::{Halt, SshSigner};
 use paw_core::ssh::SshPublicKey;
 use paw_core::fault::Fault;
 use paw_core::remote::RemoteFailure;
-use paw_core::sync::{self, Cloned, Connection, HostKeyPin, SyncError};
+use paw_core::sync::{self, Cloned, Connection, HostKeyPin, Remote, SyncError};
 use paw_core::write::Author;
 use support::{GitServer, Phone, git};
 
@@ -57,16 +57,14 @@ fn refusal(result: Result<Connection, sync::ConnectError>) -> RemoteFailure {
     match result.err().expect("the connection should have been refused") {
         sync::ConnectError::Fault(Fault::Remote { failure }) => failure,
         sync::ConnectError::Fault(error) => panic!("expected the host's refusal, got {error:?}"),
-        sync::ConnectError::Key(error) => panic!("expected the host's refusal, got the key's: {error:?}"),
-        sync::ConnectError::Cancelled => panic!("expected the host's refusal, got a cancel"),
+        sync::ConnectError::Halt(halt) => panic!("expected the host's refusal, got the key's: {halt:?}"),
     }
 }
 
 fn key_refusal(result: Result<Connection, sync::ConnectError>) -> KeyError {
     match result.err().expect("the connection should have been refused") {
-        sync::ConnectError::Key(error) => error,
-        sync::ConnectError::Fault(error) => panic!("expected the key's refusal, got {error:?}"),
-        sync::ConnectError::Cancelled => panic!("expected the key's refusal, got a cancel"),
+        sync::ConnectError::Halt(Halt::Fail(error)) => error,
+        other => panic!("expected the key's refusal, got {other:?}"),
     }
 }
 
@@ -231,6 +229,7 @@ fn an_untouched_key_fails_the_login() {
     let error = key_refusal(Connection::open(&server.remote(), &signer));
 
     assert_eq!(error, KeyError::TouchTimeout);
+    assert_eq!(card.authentication_count(), 0);
     assert_eq!(server.logins(), 0);
 }
 
@@ -238,17 +237,12 @@ fn an_untouched_key_fails_the_login() {
 fn an_unreachable_host_is_a_network_error() {
     let card = card();
     let server = GitServer::start(&[authorised_line(&card)]);
-    let remote = server.remote();
-    // Nothing listens on the port any more.
-    drop(server);
+    let (closed, _held) = support::closed_port();
+    let remote = Remote { port: closed, ..server.remote() };
 
     let error = refusal(Connection::open(&remote, &signer(&card)));
 
-    // Refused, or reset by the closing server.
-    assert!(
-        matches!(error, RemoteFailure::NoConnection { fallback: None, .. } | RemoteFailure::Unreachable { .. }),
-        "{error:?}"
-    );
+    assert!(matches!(error, RemoteFailure::NoConnection { fallback: None, .. }), "{error:?}");
 }
 
 /// Wraps a signer to record how much data a login asks it to sign.
@@ -259,7 +253,7 @@ impl SshSigner for Measured<'_> {
         self.0.public_key()
     }
 
-    fn sign(&self, data: &[u8]) -> Result<Vec<u8>, SignFailure> {
+    fn sign(&self, data: &[u8]) -> Result<Vec<u8>, Halt> {
         self.1.store(data.len(), Ordering::SeqCst);
         self.0.sign(data)
     }

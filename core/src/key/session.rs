@@ -17,12 +17,12 @@ use openpgp_card::Card;
 use openpgp_card::state::Open;
 use zeroize::Zeroizing;
 
-use super::kdf::{self, PinKdf};
+use super::kdf::{PinKdf, PinKdfStatus};
 use super::keylog::{self, KeyLog, Sink};
 use super::apdu::{self, Verify};
 use super::task::TaskSide;
 use super::touch::{self, TouchWatch};
-use super::touch_clock::{TouchClock, TouchExpectation};
+use super::touch_clock::TouchClock;
 use super::wire::Wire;
 use super::{FAST_REFUSAL, KeyError, MAX_PIN_LEN, MIN_PIN_LEN, PIN_BACKGROUND_LIMIT};
 use crate::clock::Clock;
@@ -51,8 +51,8 @@ impl Pin {
 
     /// VERIFY for PW1 in mode 82 (decryption and authentication), with
     /// the PIN as the card's KDF wants it.
-    fn verify_apdu(&self, kdf: &PinKdf) -> Result<Zeroizing<Vec<u8>>, KeyError> {
-        Ok(apdu::verify_pin(&kdf.derive(&self.0)?))
+    fn verify_apdu(&self, kdf: &PinKdf) -> Zeroizing<Vec<u8>> {
+        apdu::verify_pin(&kdf.derive(&self.0))
     }
 }
 
@@ -62,11 +62,13 @@ impl std::fmt::Debug for Pin {
     }
 }
 
-/// Why a key task's work stopped.
-#[derive(Debug)]
-pub(crate) enum Halt {
+/// Why work with the key stopped.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Halt {
+    #[error(transparent)]
     Fail(KeyError),
-    /// The task was cancelled.
+    /// The task the work was for was cancelled.
+    #[error("cancelled")]
     Cancelled,
 }
 
@@ -104,7 +106,8 @@ struct Identity {
     decryption_key: Option<pgp::packet::PublicKey>,
     /// Or why its authentication slot can't log in.
     ssh_key: Result<SshPublicKey, KeyError>,
-    pin_kdf: PinKdf,
+    /// Or why the card can be sent no PIN.
+    pin_kdf: Result<PinKdf, KeyError>,
 }
 
 struct State {
@@ -125,18 +128,7 @@ struct State {
     forgets: u64,
     /// Tasks to wake when the session ends.
     tasks: Vec<Weak<dyn TaskSide>>,
-    /// When each slot last answered the command that may wait for a touch.
-    decryption_touch: TouchClock,
-    authentication_touch: TouchClock,
-}
-
-impl State {
-    fn touch_clock(&mut self, slot: KeySlot) -> &mut TouchClock {
-        match slot {
-            KeySlot::Decryption => &mut self.decryption_touch,
-            KeySlot::Authentication => &mut self.authentication_touch,
-        }
-    }
+    login_touch: TouchClock,
 }
 
 /// One connected key, from plug-in to removal.
@@ -213,8 +205,7 @@ impl KeySession {
         let ssh_key = card::card_ssh_public_key(wire.clone()).map_err(|e| read_error(&wire, e))?;
         let pin_kdf = PinKdf::read(&wire)?;
         let tries_left = info.pin_tries_left;
-        let (decryption_touch, authentication_touch) =
-            (TouchClock::new(info.decryption_touch), TouchClock::new(info.authentication_touch));
+        let login_touch = TouchClock::new(info.authentication_touch);
         Ok(Arc::new_cyclic(|me| Self {
             me: me.clone(),
             wire,
@@ -230,15 +221,15 @@ impl KeySession {
                 deverify_pending: false,
                 forgets: 0,
                 tasks: Vec::new(),
-                decryption_touch,
-                authentication_touch,
+                login_touch,
             }),
             card_free: Condvar::new(),
         }))
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        // Nothing panics between writes that must go together.
+        // Not [`crate::locked`]: some writes must go together. Nothing panics
+        // between them.
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
@@ -291,6 +282,12 @@ impl KeySession {
         self.identity.ssh_key.as_ref().map_err(KeyError::clone)
     }
 
+    /// How the card wants the PIN sent. A card whose KDF paw cannot follow
+    /// would count any PIN as wrong, so it is refused.
+    pub(crate) fn supported_kdf(&self) -> Result<&PinKdf, KeyError> {
+        self.identity.pin_kdf.as_ref().map_err(KeyError::clone)
+    }
+
     pub(crate) fn wire(&self) -> &Arc<Wire> {
         &self.wire
     }
@@ -328,12 +325,9 @@ impl KeySession {
     }
 
     /// The first stage of card work with the PIN, or why it cannot start: a
-    /// card whose PIN KDF paw cannot follow would count any PIN as wrong,
-    /// and a blocked PIN takes none.
+    /// PIN KDF paw cannot follow, or a blocked PIN.
     pub(crate) fn first_stage(&self) -> Result<FirstStage, KeyError> {
-        if let PinKdf::Unsupported(why) = &self.identity.pin_kdf {
-            return Err(kdf::unsupported(why));
-        }
+        self.supported_kdf()?;
         if self.holds_pin() {
             return Ok(if self.lock().card_busy { FirstStage::Busy } else { FirstStage::Working });
         }
@@ -399,7 +393,7 @@ impl KeySession {
             std::thread::Builder::new().name("paw-card-forget".into()).spawn(move || session.deverify_and_release())
         });
         if !matches!(spawned, Some(Ok(_))) {
-            // No thread: the next card job de-verifies first.
+            // No thread: the next card job de-verifies when it ends.
             let mut state = self.lock();
             state.deverify_pending = true;
             state.card_busy = false;
@@ -454,8 +448,8 @@ impl KeySession {
 
     /// Runs `op`, which sends `slot`'s command that may wait for a touch
     /// (PSO:DECIPHER or INTERNAL AUTHENTICATE), in a card job: `Touch` is
-    /// shown as the slot's policy says, and the slot's touch clock notes an
-    /// answer. A failure the card explains ends in a [`CardStop`]: the key went
+    /// shown as the slot's policy says, and the login's touch clock notes a
+    /// signature. A failure the card explains ends in a [`CardStop`]: the key went
     /// away, refused for its security conditions ([`Self::refused`]), or
     /// answered another status word. `Ok(Err(_))` is a failure of `op`
     /// after the card said yes, or nothing.
@@ -477,7 +471,9 @@ impl KeySession {
         let sent = Instant::now();
         let error = match op() {
             Ok(answer) => {
-                self.lock().touch_clock(slot).used_at(Instant::now());
+                if slot == KeySlot::Authentication {
+                    self.lock().login_touch.used_at(Instant::now());
+                }
                 return Ok(Ok(answer));
             }
             Err(error) => error,
@@ -762,7 +758,7 @@ impl<'a> CardJob<'a> {
 
     fn verify(&mut self, pin: &Pin) -> Result<Verified, KeyError> {
         let session = self.session;
-        let (_, sw) = session.wire.send(&pin.verify_apdu(&session.identity.pin_kdf)?)?;
+        let (_, sw) = session.wire.send(&pin.verify_apdu(session.supported_kdf()?))?;
         let verified = match apdu::verify(sw) {
             Verify::Verified => {
                 let tries = self.read_tries()?;
@@ -799,14 +795,16 @@ impl KeySession {
     /// Whether the key's PIN KDF is on and whether paw can follow it, as
     /// read when it was plugged in. For "Your key": a key whose KDF paw
     /// does not support is refused there, before any PIN is asked.
-    pub fn pin_kdf(&self) -> super::kdf::PinKdfStatus {
-        self.identity.pin_kdf.status()
+    pub fn pin_kdf(&self) -> PinKdfStatus {
+        let kdf = &self.identity.pin_kdf;
+        PinKdfStatus { enabled: !matches!(kdf, Ok(PinKdf::Plain)), supported: kdf.is_ok() }
     }
 
-    /// Whether `slot`'s next use will wait for a touch, by its policy and
-    /// when it last answered on this key: a cached touch lasts a while.
-    pub fn touch_expectation(&self, slot: KeySlot) -> TouchExpectation {
-        self.lock().touch_clock(slot).expectation()
+    /// Whether paw cannot tell if the next login will wait for a touch: a
+    /// touch policy it does not know, or a cached touch that is about to
+    /// run out or just did.
+    pub fn login_touch_unsure(&self) -> bool {
+        self.lock().login_touch.unsure_at(Instant::now())
     }
 
     /// Whether paw holds the PIN, so the next task skips the PIN stage.

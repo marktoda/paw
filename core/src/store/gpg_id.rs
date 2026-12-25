@@ -34,8 +34,8 @@ pub(crate) fn key_digits(line: &str) -> Option<String> {
 
 /// A `.gpg-id` that is not UTF-8 is refused, the same way wherever paw
 /// decides what to encrypt for: saving, the folder's review screen and
-/// accepting. The screens that only show who can open (the recipients
-/// screen, a sync's report) read it with [`shown_gpg_id_lines`].
+/// accepting. The recipients screen, which only shows who can open, reads it
+/// with [`shown_gpg_id_lines`].
 pub(crate) fn gpg_id_text<'b>(file: &str, bytes: &'b [u8]) -> Result<&'b str, PawError> {
     std::str::from_utf8(bytes).map_err(|_| PawError::Store(format!("{file} is not a text file")))
 }
@@ -70,12 +70,13 @@ pub fn governing_gpg_id(root: &Path, folder: &str) -> Result<(String, Vec<u8>), 
 
 #[cfg(test)]
 mod tests {
-    use super::gpg_id_lines;
+    use super::{gpg_id_lines, shown_gpg_id_lines};
 
     #[test]
     fn a_gpg_id_that_is_not_text_names_no_key_anywhere() {
         assert_eq!(gpg_id_lines("work/.gpg-id", b"ABCD # me\n\n").unwrap(), ["ABCD"]);
         let error = gpg_id_lines("work/.gpg-id", b"ABCD\xff\n").unwrap_err();
         assert_eq!(error.to_string(), "work/.gpg-id is not a text file");
+        assert_eq!(shown_gpg_id_lines(b"ABCD\xff\n"), ["ABCD\u{FFFD}"], "shown as far as it reads");
     }
 }

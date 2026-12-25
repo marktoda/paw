@@ -27,9 +27,10 @@ final class EntryFormModel {
         let startsHidden: Bool
     }
 
-    /// The values as opened (all empty for a new entry), to tell what changed.
-    private struct Original {
+    /// The form's own lines of text.
+    struct Texts: Equatable {
         var name = ""
+        /// The chosen existing folder, "" for the top.
         var folder = ""
         var username = ""
         var password = ""
@@ -58,15 +59,9 @@ final class EntryFormModel {
     /// waits for that folder's own answer, which says why it can't.
     private(set) var folderOpenable: [String: Bool] = [:]
 
-    var name = ""
-    /// The chosen existing folder, "" for the top.
-    var folder = ""
+    var texts = Texts()
     /// Set when "New folder" is chosen: the folder typed, `/` for nesting.
     var newFolder: String?
-    var username = ""
-    var password = ""
-    var website = ""
-    var notes = ""
     var extraFields: [ExtraField] = []
     var showsPassword = false
     /// A base32 setup key or an otpauth:// address; replaces the entry's
@@ -80,10 +75,9 @@ final class EntryFormModel {
         !setupKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// The generator's options. Length and the two switches are the ones
-    /// offered; the rest stay as the core's default policy has them.
+    /// The generator's options.
     var policy: PasswordPolicy = defaultPasswordPolicy()
-    /// The last password the generator made, while it is what the field holds.
+    /// The last password the generator made.
     private(set) var generated: String?
 
     private(set) var problems: [DraftProblem] = []
@@ -106,9 +100,10 @@ final class EntryFormModel {
     @ObservationIgnored private var recipientsTask: Task<Void, Never>?
     @ObservationIgnored private var openableTask: Task<Void, Never>?
     @ObservationIgnored private var draft: EntryDraft?
-    @ObservationIgnored private var original = Original()
-    /// Setters already called on the draft, so a value changed back is
-    /// set back too.
+    /// As opened (all empty for a new entry), to tell what changed.
+    @ObservationIgnored private var original = Texts()
+    /// Fields the draft holds a value for, so a value changed back is set
+    /// back too.
     @ObservationIgnored private var applied: Set<Field> = []
     @ObservationIgnored private var appliedFieldKeys: Set<String> = []
     /// The extra fields' keys as opened, lower-cased.
@@ -123,7 +118,7 @@ final class EntryFormModel {
         self.writer = writer
         self.folders = folders
         store = live.store
-        self.folder = folder
+        texts.folder = folder
         original.folder = folder
         draft = writer.newDraft(folder: folder)
         changed()
@@ -142,16 +137,11 @@ final class EntryFormModel {
         store = live.store
         let opened = session.entry
         draft = try writer.editDraft(opened: opened)
-        original = Original(
+        original = Texts(
             name: session.ref.name, folder: session.ref.folder,
             username: opened.username() ?? "", password: opened.password() ?? "",
             website: opened.url() ?? "", notes: opened.notes() ?? "")
-        name = original.name
-        folder = original.folder
-        username = original.username
-        password = original.password
-        website = original.website
-        notes = original.notes
+        texts = original
         extraFields = session.view.fields.map { field in
             let value = opened.fieldValue(id: field.id) ?? ""
             return ExtraField(
@@ -217,7 +207,7 @@ final class EntryFormModel {
     }
 
     func chooseFolder(_ folder: String) {
-        self.folder = folder
+        texts.folder = folder
         newFolder = nil
         touched.insert(.folder)
         changed()
@@ -231,7 +221,7 @@ final class EntryFormModel {
 
     /// Where the entry will be saved.
     var effectiveFolder: String {
-        newFolder?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? folder
+        newFolder?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? texts.folder
     }
 
     // MARK: The generator
@@ -240,10 +230,11 @@ final class EntryFormModel {
         guard let draft else { return }
         do {
             let made = try draft.generatePassword(policy: policy)
-            password = made
+            texts.password = made
             generated = made
             showsPassword = true
             touched.insert(.password)
+            applied.insert(.password)
             changed()
         } catch let error as WriteError {
             saveProblem = editProblem(error, folder: effectiveFolder)
@@ -252,9 +243,14 @@ final class EntryFormModel {
         }
     }
 
+    /// The password in the field is the one paw generated.
+    var passwordIsGenerated: Bool {
+        generated != nil && texts.password == generated
+    }
+
     /// An option changed: a generated password is made again to match.
     func policyChanged() {
-        if generated != nil, password == generated {
+        if passwordIsGenerated {
             generate()
         }
     }
@@ -295,14 +291,12 @@ final class EntryFormModel {
     func changed() {
         guard let draft else { return }
         saveProblem = nil
-        draft.setName(name: name)
+        draft.setName(name: texts.name)
         draft.setFolder(folder: effectiveFolder)
-        setIfChanged(.username, username, original.username) { draft.setUsername(username: $0) }
-        setIfChanged(.website, website, original.website) { draft.setUrl(url: $0) }
-        setIfChanged(.notes, notes, original.notes) { draft.setNotes(notes: $0) }
-        if password != generated {
-            setIfChanged(.password, password, original.password) { draft.setPassword(password: $0) }
-        }
+        setIfChanged(.username, \.username) { draft.setUsername(username: $0) }
+        setIfChanged(.website, \.website) { draft.setUrl(url: $0) }
+        setIfChanged(.notes, \.notes) { draft.setNotes(notes: $0) }
+        setIfChanged(.password, \.password) { draft.setPassword(password: $0) }
         applyFields(to: draft)
         // One slot in the draft, replaced each time: a blank setup key
         // leaves the line as it was.
@@ -385,8 +379,9 @@ final class EntryFormModel {
         loadFolderOpenable()
     }
 
-    private func setIfChanged(_ field: Field, _ value: String, _ original: String, _ set: (String) -> Void) {
-        if value != original || applied.contains(field) {
+    private func setIfChanged(_ field: Field, _ keyPath: KeyPath<Texts, String>, _ set: (String) -> Void) {
+        let value = texts[keyPath: keyPath]
+        if value != original[keyPath: keyPath] || applied.contains(field) {
             applied.insert(field)
             set(value)
         }
@@ -451,8 +446,9 @@ final class EntryFormModel {
 
     /// Something was typed or changed: Cancel then asks first.
     var hasChanges: Bool {
-        name != original.name || effectiveFolder != original.folder || username != original.username
-            || password != original.password || website != original.website || notes != original.notes
+        var now = texts
+        now.folder = effectiveFolder
+        return now != original
             || extraFields.contains { field in
                 field.originalKey == nil
                     ? !(field.key.isEmpty && field.value.isEmpty)
@@ -511,16 +507,12 @@ final class EntryFormModel {
     /// The sheet is closing: drop the typed text and the draft, whose
     /// memory the core wipes when it is released.
     func clear() {
-        name = ""
-        username = ""
-        password = ""
-        website = ""
-        notes = ""
+        texts = Texts()
+        original = Texts()
         extraFields = []
         setupKey = ""
         removingOneTimeCode = false
         generated = nil
-        original = Original()
         draft = nil
         recipientsTask?.cancel()
         openableTask?.cancel()

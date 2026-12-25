@@ -4,20 +4,18 @@ struct SitesUsedSettingsSection: View {
     let model: AppModel
 
     var body: some View {
-        if let autoFill = model.storeSession.autoFill {
-            Section {
-                NavigationLink {
-                    SitesUsedScreen(autoFill: autoFill)
-                } label: {
-                    Text("Sites used")
-                        .foregroundStyle(PawColor.label)
-                }
-                .accessibilityIdentifier("settings-sites-used")
-            } footer: {
-                Text("Sites you confirmed by hand.")
-                    .font(PawFont.footnote)
-                    .foregroundStyle(PawColor.labelSecondary)
+        Section {
+            NavigationLink {
+                SitesUsedScreen(autoFill: model.storeSession.autoFill)
+            } label: {
+                Text("Sites used")
+                    .foregroundStyle(PawColor.label)
             }
+            .accessibilityIdentifier("settings-sites-used")
+        } footer: {
+            Text("Sites you confirmed by hand.")
+                .font(PawFont.footnote)
+                .foregroundStyle(PawColor.labelSecondary)
         }
     }
 }

@@ -16,9 +16,10 @@ final class FaceIdOpener {
     /// Asks Face ID for `entry` and hands `finished` what it opened. Does
     /// nothing while another is being asked for, a forgotten one included.
     /// `reason` is what the prompt says it is for. `answered` runs on every
-    /// answer, a forgotten one too, before `finished`.
+    /// answer, a forgotten one too, before `finished`: any may have ended
+    /// copies.
     func open(_ entry: EntryRef, store: PassStore, copies: CopyCache, reason: String,
-              answered: (@MainActor () -> Void)? = nil,
+              answered: @escaping @MainActor () -> Void,
               finished: @escaping @MainActor (Result<FaceIdOpen, Error>) -> Void) {
         guard opening == nil else { return }
         opening = entry.path
@@ -31,7 +32,7 @@ final class FaceIdOpener {
             DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
                     self?.opening = nil
-                    reply.value.0?()
+                    reply.value.0()
                     guard let self, started == self.generation else {
                         // Forgotten while Face ID was up, or the opener is
                         // gone: nothing opens.

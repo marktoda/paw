@@ -37,7 +37,7 @@ struct SimulatorSettingsSection: View {
                     .accessibilityValue(pasteboard)
                     .accessibilityIdentifier("sim-pasteboard-value")
             }
-            if let protection = model.storeSession.setUp?.location.protectionSummary() {
+            if let protection = model.storeSession.setUp.map({ ProtectionLog.summary(of: $0.location) }) {
                 Text(protection)
                     .font(PawFont.footnote)
                     .foregroundStyle(PawColor.labelSecondary)

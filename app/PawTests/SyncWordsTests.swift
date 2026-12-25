@@ -25,15 +25,28 @@ final class SyncWordsTests: XCTestCase {
     }
 
     func testAChangedHostKeyStopsSyncAndPointsToSettings() {
-        let failure = SyncFailure(
-            SyncError.Fault(fault: .remote(failure: .hostKeyChanged(
-                host: "git.example", expected: ["SHA256:aaa", "SHA256:bbb"], presented: "SHA256:ccc", bundled: false))),
-            during: .refresh, unpushed: 0, host: "git.example")
-        XCTAssertEqual(failure.kind, .hostKeyChanged)
+        let failure = changedHostKey("git.example", bundled: false)
+        XCTAssertEqual(failure.kind, .hostKeyChanged(bundled: false))
         XCTAssertEqual(failure.problem, "git.example's identity changed")
         XCTAssertEqual(failure.details, ["Expected SHA256:aaa or SHA256:bbb", "It presented SHA256:ccc"])
         XCTAssertEqual(failure.pill, "Sync stopped \u{00B7} Review")
+        XCTAssertTrue(failure.nextStep.contains("intercepting the connection"), failure.nextStep)
+        XCTAssertTrue(failure.nextStep.contains("tap Forget server key in Settings"), failure.nextStep)
         XCTAssertEqual(failure.step?.title, "Open Settings")
+    }
+
+    func testABundledHostsChangedKeyIsNotSentToSettings() {
+        let failure = changedHostKey("github.com", bundled: true)
+        XCTAssertTrue(failure.nextStep.contains("this isn't github.com. Try another network."), failure.nextStep)
+        XCTAssertFalse(failure.nextStep.contains("Forget"), failure.nextStep)
+        XCTAssertEqual(failure.step?.title, "Try again")
+    }
+
+    private func changedHostKey(_ host: String, bundled: Bool) -> SyncFailure {
+        SyncFailure(
+            SyncError.Fault(fault: .remote(failure: .hostKeyChanged(
+                host: host, expected: ["SHA256:aaa", "SHA256:bbb"], presented: "SHA256:ccc", bundled: bundled))),
+            during: .refresh, unpushed: 0, host: host)
     }
 
     func testARejectedKeySaysWhatWasNotDone() {
@@ -71,30 +84,42 @@ final class SyncWordsTests: XCTestCase {
                 paths: [RefusedPath(path: "Web/github.com", reasons: [.appearsTwice])]))),
             during: .refresh, unpushed: 1, host: "h")
         XCTAssertEqual(remote.kind, .refusedRemote)
-        XCTAssertEqual(remote.problem, "Your store has names paw can't download")
+        XCTAssertEqual(remote.problem, SyncFailure.refusedRemoteProblem)
+        XCTAssertEqual(remote.nextStep, SyncFailure.refusedRemoteNextStep(unpushed: 1))
         XCTAssertEqual(remote.details, [])
-        XCTAssertEqual(remote.pill, "Sync paused \u{00B7} Review")
+        XCTAssertEqual(remote.pill, SyncWords.paused)
+
+        let taken = SyncFailure(
+            .Fault(fault: .refused(paths: [RefusedPath(path: "web/bank", reasons: [.sameNameAs(first: "web/Bank")])])),
+            during: .send, unpushed: 1, host: "h")
+        XCTAssertEqual(taken.kind, .nameTaken)
+        XCTAssertEqual(taken.problem, "The name of a waiting change is taken")
+        XCTAssertEqual(taken.details, ["web/bank: on an iPhone it is the same name as web/Bank"])
+        XCTAssertEqual(taken.pill, "Not sent \u{00B7} name taken")
 
         let other = SyncFailure(.Fault(fault: .local(detail: "boom")), during: .refresh, unpushed: 0, host: "h")
         XCTAssertEqual(other.kind, .other)
-        XCTAssertEqual(other.problem, "Couldn't check for changes")
+        XCTAssertNotEqual(
+            other.problem,
+            SyncFailure(.Fault(fault: .local(detail: "boom")), during: .send, unpushed: 0, host: "h").problem,
+            "It names what was being done")
         XCTAssertEqual(other.nextStep, "Try again.")
         XCTAssertEqual(other.details, ["boom"])
 
         let busy = SyncFailure(.Fault(fault: .storeBusy), during: .refresh, unpushed: 0, host: "h")
         XCTAssertEqual(busy.kind, .other)
-        XCTAssertEqual(busy.problem, "The store is busy")
-        XCTAssertEqual(busy.nextStep, "Try again in a moment.")
+        XCTAssertEqual(busy.problem, StoreBusyWords.problem)
+        XCTAssertEqual(busy.nextStep, StoreBusyWords.nextStep)
         XCTAssertEqual(busy.details, [])
     }
 
     func testACancelIsQuietAndOffersNothing() {
         let send = SyncFailure.cancelled(during: .send)
         XCTAssertEqual(send.kind, .cancelled)
-        XCTAssertEqual(send.problem, "Sending was cancelled.")
+        XCTAssertEqual(send.nextStep, "")
         XCTAssertEqual(send.pill, "")
         XCTAssertNil(send.step)
-        XCTAssertEqual(SyncFailure.cancelled(during: .refresh).problem, "Checking was cancelled.")
+        XCTAssertNotEqual(send.problem, SyncFailure.cancelled(during: .refresh).problem, "It names what was cancelled")
     }
 
     // MARK: The pill
@@ -108,8 +133,7 @@ final class SyncWordsTests: XCTestCase {
         XCTAssertEqual(SyncPillState.offline(checked: nil).text(now: now), "Offline")
         XCTAssertEqual(SyncPillState.notSent(checked: nil).text(now: now), "Not checked yet")
         XCTAssertEqual(SyncPillState.notSent(checked: now.addingTimeInterval(-600)).text(now: now), "Checked 10 min ago")
-        XCTAssertEqual(SyncPillState.needsKey.text(now: now), "Updates need your key")
-        XCTAssertEqual(SyncPillState.paused("Sync paused \u{00B7} Review").text(now: now), "Sync paused \u{00B7} Review")
+        XCTAssertEqual(SyncPillState.paused(SyncWords.paused).text(now: now), SyncWords.paused)
     }
 
     func testAgoInMinutes() {
@@ -117,6 +141,32 @@ final class SyncWordsTests: XCTestCase {
         XCTAssertEqual(syncAgo(now.addingTimeInterval(-59), now: now), "just now")
         XCTAssertEqual(syncAgo(now.addingTimeInterval(-60), now: now), "1 min ago")
         XCTAssertEqual(syncAgo(now.addingTimeInterval(-3_599), now: now), "59 min ago")
+    }
+
+    // MARK: The unsent changes
+
+    private func renamed(_ previous: String, to entry: String) -> QueueItem {
+        QueueItem(id: "1", kind: .renamed, entry: entry, previous: previous, when: 0)
+    }
+
+    func testARenameAndAMoveSayWhatTheyDidAndWhatDiscardingDoes() {
+        let rename = renamed("work/vpn", to: "work/vpn-old")
+        XCTAssertEqual(rename.title, "Renamed vpn to vpn-old")
+        XCTAssertEqual(rename.discardDetail, "vpn-old gets its old name back.")
+
+        let move = renamed("work/vpn", to: "home/vpn")
+        XCTAssertEqual(move.title, "Moved vpn to home")
+        XCTAssertEqual(move.discardDetail, "vpn moves back to work.")
+
+        let down = renamed("vpn", to: "work/vpn")
+        XCTAssertEqual(down.discardDetail, "vpn moves back to the top.")
+    }
+
+    func testNamesAreListedWithAndBeforeTheLast() {
+        XCTAssertEqual(listed([]), "")
+        XCTAssertEqual(listed(["a"]), "a")
+        XCTAssertEqual(listed(["a", "b"]), "a and b")
+        XCTAssertEqual(listed(["a", "b", "c"]), "a, b and c")
     }
 
     // MARK: What a sync brought in
@@ -127,7 +177,7 @@ final class SyncWordsTests: XCTestCase {
     ) -> IntegrateReport {
         IntegrateReport(
             fastForwarded: 1, replayed: 0, keptBoth: keptBoth, keptLocal: keptLocal, droppedDeletes: [],
-            recipientsChanged: recipients.map { RecipientsChange(path: $0, before: [], after: ["ABCD"]) },
+            recipientsChanged: recipients,
             added: added, changed: changed, removed: removed)
     }
 
@@ -169,37 +219,31 @@ final class SyncWordsTests: XCTestCase {
 
     // MARK: The background check
 
-    private func background(_ outcome: BackgroundOutcome, integration: IntegrateReport? = nil,
-                            decisions: [RefreshDecision] = []) -> BackgroundRun {
-        BackgroundRefresh.summary(
-            of: BackgroundRefreshReport(outcome: outcome, integration: integration, decisions: decisions, unpushed: 0),
-            at: Date(timeIntervalSince1970: 0))
+    private func background(_ outcome: BackgroundOutcome) -> BackgroundRun {
+        BackgroundRefresh.summary(of: outcome, at: Date(timeIntervalSince1970: 0))
     }
 
-    func testTheBackgroundCheckIsSaidInAFewWords() {
-        let updated = background(.updated, integration: report())
-        XCTAssertEqual(updated.outcome.words, "Brought in changes")
+    func testTheBackgroundCheckSaysHowItEnded() {
+        let updated = background(.updated)
+        XCTAssertEqual(updated.outcome, .broughtIn)
         XCTAssertTrue(updated.changed)
         XCTAssertTrue(updated.success)
         XCTAssertFalse(updated.needsLook)
 
-        XCTAssertEqual(background(.upToDate).outcome.words, "Up to date")
-        XCTAssertEqual(background(.failed(fault: .remote(failure: .notSignedIn))).outcome.words, "Not signed in to GitHub")
-        XCTAssertEqual(background(.failed(fault: .remote(failure: .signedOut))).outcome.words, "GitHub sign-in ended")
+        XCTAssertEqual(background(.upToDate).outcome, .upToDate)
+        XCTAssertEqual(background(.failed(fault: .remote(failure: .notSignedIn))).outcome, .notSignedIn)
+        XCTAssertEqual(background(.failed(fault: .remote(failure: .signedOut))).outcome, .signedOut)
 
         let offline = background(.failed(fault: .remote(failure: .unreachable(host: "github.com", detail: "no route"))))
-        XCTAssertEqual(offline.outcome.words, "Couldn't reach GitHub")
+        XCTAssertEqual(offline.outcome, .offline)
         XCTAssertFalse(offline.success)
-        XCTAssertEqual(background(.outOfTime).outcome.words, "Ran out of time")
+        XCTAssertEqual(background(.outOfTime).outcome, .outOfTime)
     }
 
-    func testOnlyADecisionThatIsNotAHeldBackChangeNeedsThePerson() {
-        let held = background(.needsDecision, decisions: [.heldBack(count: 2)])
-        XCTAssertFalse(held.needsLook)
-        XCTAssertEqual(held.outcome.words, "Up to date")
-
-        let refused = background(.needsDecision, decisions: [.refusedRemote(paths: [])])
-        XCTAssertTrue(refused.needsLook)
-        XCTAssertEqual(refused.outcome.words, "Paused")
+    func testWhatTheBackgroundCheckLeftNeedsThePerson() {
+        let left = background(.needsDecision)
+        XCTAssertTrue(left.needsLook)
+        XCTAssertFalse(left.changed)
+        XCTAssertEqual(left.outcome, .paused)
     }
 }

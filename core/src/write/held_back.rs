@@ -61,11 +61,7 @@ fn encrypted_for_exactly(found: &crate::recipients::EntryRecipients, keys: &[pgp
 /// [`reencrypt_each`] (or take the change back with [`crate::sync::queue::discard`]).
 pub fn held_back(dirs: &StoreDirs) -> Result<Vec<HeldBack>, SyncError> {
     let reading = dirs.shared()?;
-    held_back_in(&reading, &OpenStore::open(dirs)?)
-}
-
-pub(crate) fn held_back_in(reading: &Shared, store: &OpenStore) -> Result<Vec<HeldBack>, SyncError> {
-    Ok(survey(reading, store)?.held.into_iter().map(|held| held.item).collect())
+    Ok(survey(&reading, &OpenStore::open(dirs)?)?.held.into_iter().map(|held| held.item).collect())
 }
 
 /// A held-back change, with what re-encrypting it needs.
@@ -184,7 +180,9 @@ impl<S: From<KeyError>> From<KeyError> for OpenFailure<S> {
     fn from(error: KeyError) -> Self {
         match error {
             KeyError::NotForThisKey { .. } => Self::Skip(LeftReason::NotForThisKey),
-            KeyError::EntryUnreadable { .. } | KeyError::DecryptFailed { .. } => Self::Skip(LeftReason::Unreadable),
+            KeyError::EntryUnreadable { .. } | KeyError::NotText | KeyError::DecryptFailed { .. } => {
+                Self::Skip(LeftReason::Unreadable)
+            }
             other => Self::Stop(other.into()),
         }
     }

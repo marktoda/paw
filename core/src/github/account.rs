@@ -17,6 +17,7 @@ use super::session::{TokenKeeper, TokenVault, WallClock, system_wall_clock};
 use super::{Endpoints, GitHubError, Secret};
 use crate::fault::Fault;
 use crate::lock::StoreDirs;
+use crate::locked;
 use crate::remote::RemoteFailure;
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -48,8 +49,6 @@ pub struct GitHubAccount {
     clock: Arc<dyn PollClock>,
     /// The last list shown, which `select_repository` picks from.
     listed: Mutex<Vec<GitHubRepository>>,
-    #[cfg(feature = "sim")]
-    download_limit: Mutex<Option<u64>>,
 }
 
 impl GitHubAccount {
@@ -70,25 +69,11 @@ impl GitHubAccount {
             store: StoreDirs::new(state_dir),
             clock,
             listed: Mutex::new(Vec::new()),
-            #[cfg(feature = "sim")]
-            download_limit: Mutex::new(None),
         }
     }
 
     pub fn endpoints(&self) -> &Endpoints {
         &self.endpoints
-    }
-
-    #[cfg(feature = "sim")]
-    pub fn set_download_limit(&self, bytes: u64) {
-        *self.download_limit.lock().unwrap_or_else(|p| p.into_inner()) = Some(bytes);
-    }
-
-    pub(crate) fn download_limit(&self) -> Option<u64> {
-        #[cfg(feature = "sim")]
-        return *self.download_limit.lock().unwrap_or_else(|p| p.into_inner());
-        #[cfg(not(feature = "sim"))]
-        None
     }
 
     /// Runs `call` with an access token; if GitHub refuses it
@@ -148,7 +133,7 @@ impl GitHubAccount {
             RepositoryList::Repositories { repositories, .. } => repositories.clone(),
             RepositoryList::NotInstalled { .. } => Vec::new(),
         };
-        *self.listed.lock().unwrap_or_else(|p| p.into_inner()) = shown;
+        *locked(&self.listed) = shown;
         Ok(list)
     }
 
@@ -158,13 +143,13 @@ impl GitHubAccount {
     /// typed. The key still does the first clone, over SSH. The token is
     /// read-only and is never used to push.
     pub fn select_repository(&self, full_name: &str) -> Result<String, GitHubError> {
-        let listed = self.listed.lock().unwrap_or_else(|p| p.into_inner());
+        let listed = locked(&self.listed);
         let chosen = listed
             .iter()
             .find(|r| r.full_name.eq_ignore_ascii_case(full_name))
             .ok_or_else(|| GitHubError::NotListed { full_name: full_name.to_owned() })?;
         let link = GitHubLink { full_name: chosen.full_name.clone(), ssh_address: chosen.ssh_address.clone() };
-        link.save(&self.store, &self.store.exclusive()?)?;
+        link.save(&self.store.exclusive()?)?;
         Ok(chosen.ssh_address.clone())
     }
 

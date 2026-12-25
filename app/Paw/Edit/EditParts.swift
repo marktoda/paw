@@ -103,12 +103,7 @@ struct RecipientsFooter: View {
 
     /// "Encrypted for your key." or "Encrypted for your key and key 9A1C 03F2."
     static func sentence(_ lines: [RecipientLine]) -> String {
-        let names = lines.map(\.spokenName)
-        switch names.count {
-        case 0: return "Encrypted for nobody yet."
-        case 1: return "Encrypted for \(names[0])."
-        default: return "Encrypted for \(names.dropLast().joined(separator: ", ")) and \(names[names.count - 1])."
-        }
+        lines.isEmpty ? "Encrypted for nobody yet." : "Encrypted for \(listed(lines.map(\.spokenName)))."
     }
 }
 
@@ -158,38 +153,40 @@ struct RecipientsReviewScreen: View {
                     PawSectionHeader("Now")
                 }
                 .accessibilityIdentifier("recipients-now")
+                if let problem {
+                    ErrorRow(kind: .error, problem: "Not accepted", nextStep: problem)
+                        .pawListRow()
+                }
+                Section {
+                    Button("Accept the new list") { accept(found) }
+                        .buttonStyle(.pawPrimary)
+                        .accessibilityIdentifier("recipients-accept")
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                } footer: {
+                    Text("Not expected? Check with whoever changed it first.")
+                        .font(PawFont.footnote)
+                        .foregroundStyle(PawColor.labelSecondary)
+                }
             case .failure(let error)?:
                 ErrorRow(kind: .error, problem: "Couldn't read the list", nextStep: describe(error))
                     .pawListRow()
             case nil:
                 EmptyView()
             }
-            if let problem {
-                ErrorRow(kind: .error, problem: "Not accepted", nextStep: problem)
-                    .pawListRow()
-            }
-            Section {
-                Button("Accept the new list", action: accept)
-                    .buttonStyle(.pawPrimary)
-                    .accessibilityIdentifier("recipients-accept")
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-            } footer: {
-                Text("Not expected? Check with whoever changed it first.")
-                    .font(PawFont.footnote)
-                    .foregroundStyle(PawColor.labelSecondary)
-            }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Who can open \(recipientsPlace(folder))")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            // It takes the store's lock: off the main thread.
-            let writer = edits.writer, folder = folder
-            recipients = await Task.detached(priority: .userInitiated) {
-                Result { try writer.folderRecipients(folder: folder) }
-            }.value
-        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        // It takes the store's lock: off the main thread.
+        let writer = edits.writer, folder = folder
+        recipients = await Task.detached(priority: .userInitiated) {
+            Result { try writer.folderRecipients(folder: folder) }
+        }.value
     }
 
     private func lineRow(_ title: String, detail: String) -> some View {
@@ -214,10 +211,15 @@ struct RecipientsReviewScreen: View {
         return yours ? "Your key" : "Key \(RecipientLineWords.ending(line))"
     }
 
-    private func accept() {
+    private func accept(_ found: FolderRecipients) {
         do {
-            try edits.acceptRecipients(folder: folder)
+            try edits.acceptRecipients(folder: folder, shown: found.lines)
             onAccepted()
+        } catch WriteError.RecipientsChanged {
+            Task {
+                await load()
+                problem = "The list changed while this was open. This is the new one."
+            }
         } catch let error as WriteError {
             problem = editProblem(error, folder: folder).nextStep
         } catch {
@@ -263,27 +265,34 @@ struct ActionToast: View {
 private struct EditingModifier: ViewModifier {
     let model: AppModel
 
-    private var edits: StoreEdits? {
+    private var edits: StoreEdits {
         model.storeSession.edits
+    }
+
+    /// How long Undo is offered.
+    private static var undoSeconds: Int {
+        #if DEBUG && targetEnvironment(simulator)
+        LaunchArgument.simUndoSecs.int ?? 8
+        #else
+        8
+        #endif
     }
 
     private var formBinding: Binding<EntryFormPurpose?> {
         Binding(
-            get: { edits?.form },
+            get: { edits.form },
             set: { purpose in
-                if purpose == nil { edits?.formClosed() }
+                if purpose == nil { edits.formClosed() }
             })
     }
 
     func body(content: Content) -> some View {
         content
             .pawSheet(item: formBinding) { purpose in
-                if let edits {
-                    EntryFormSheet(model: model, edits: edits, purpose: purpose)
-                }
+                EntryFormSheet(model: model, edits: edits, purpose: purpose)
             }
             .overlay(alignment: .bottom) {
-                if let edits, let offer = edits.undoOffer {
+                if let offer = edits.undoOffer {
                     ActionToast(message: offer.message, actionTitle: "Undo") {
                         edits.undo(offer)
                     }
@@ -292,14 +301,14 @@ private struct EditingModifier: ViewModifier {
                     .transition(.opacity)
                     .task(id: offer.id) {
                         AccessibilityNotification.Announcement("\(offer.message) Undo is available.").post()
-                        try? await Task.sleep(for: .seconds(8))
+                        try? await Task.sleep(for: .seconds(Self.undoSeconds))
                         if !Task.isCancelled {
                             edits.undoOfferEnded(offer)
                         }
                     }
                 }
             }
-            .animation(.easeOut(duration: 0.2), value: edits?.undoOffer)
+            .animation(.easeOut(duration: 0.2), value: edits.undoOffer)
     }
 }
 
@@ -312,11 +321,11 @@ extension View {
     func addEntryButton(_ model: AppModel, folder: String) -> some View {
         toolbar {
             // In the split view the sidebar's Add is the one Add.
-            if let edits = model.storeSession.edits, !model.usesSplitView {
+            if !model.usesSplitView {
                 ToolbarSpacer(.flexible, placement: .bottomBar)
                 ToolbarItem(placement: .bottomBar) {
                     Button {
-                        edits.startAdd(folder: folder)
+                        model.storeSession.edits.startAdd(folder: folder)
                     } label: {
                         Label("Add a password", systemImage: PawSymbol.add)
                     }

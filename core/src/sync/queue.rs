@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use git2::Oid;
 
-use super::history::{ChangeKind, PawCommit, Replay, ensure_clean, move_branch, paw_commits};
+use super::history::{ChangeKind, PawCommit, Replay, WorkingCopy, ensure_clean, move_branch, paw_commits};
 use super::{OpenStore, SyncError, check_not_being_sent, current_branch, git_err};
 use crate::files::refs;
 use crate::lock::{Exclusive, Shared, StoreDirs};
@@ -39,8 +39,7 @@ pub(crate) struct Waiting<'r> {
 /// one change paw made; a commit another tool made is refused
 /// ([`SyncError::NotPawHistory`]). A store that has never fetched has
 /// none. Integrate replays the same commits, read from the tips it
-/// planned with; only a replaced history counts its local commits
-/// otherwise ([`super::Replaced::unpushed`]).
+/// planned with.
 pub(crate) fn waiting<'r>(_reading: &Shared, store: &'r OpenStore) -> Result<Waiting<'r>, SyncError> {
     let repo = &store.repo;
     let (branch, short) = current_branch(repo)?;
@@ -92,7 +91,7 @@ fn rewrite_from(
     ensure_clean(&store.repo)?;
     let base = local.commits[from].commit.parent_id(0).map_err(git_err)?;
     let tip = rebuild(base)?;
-    move_branch(held, store, &local.branch, local.head, tip, None, why)
+    Ok(move_branch(held, store, WorkingCopy::Clean, &local.branch, local.head, tip, None, why)?)
 }
 
 /// Takes back the unpushed change `id`. Later changes are kept, rebuilt

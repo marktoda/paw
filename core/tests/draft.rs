@@ -257,8 +257,13 @@ fn a_generated_password_is_marked_until_it_is_typed_over() {
     let password = draft.generate_password(&Default::default()).unwrap();
     assert!(draft.generated());
     assert_eq!(draft.build().unwrap().password(), password.as_str());
+    draft.set_password(&password);
+    assert!(draft.generated(), "the same text is not typing over it");
     draft.set_password("typed");
     assert!(!draft.generated());
+    draft.set_password(&password);
+    assert!(!draft.generated(), "typed back by hand");
+    assert_eq!(draft.build().unwrap().password(), password.as_str());
 }
 
 // --- one-time codes ---------------------------------------------------------

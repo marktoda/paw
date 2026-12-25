@@ -40,14 +40,15 @@ pub(crate) type DecryptWork =
 enum Then {
     /// Hands the entry over, keeping a Face ID copy if given a cache.
     Keep(Option<(Arc<CopyCache>, Duration)>),
-    /// Wipes it at once (setup's key check), then runs `after`.
+    /// Only proves the key decrypts it, text or not (setup's key check),
+    /// then runs `after`.
     Check(After),
 }
 
 fn entry_unreadable(error: PawError) -> KeyError {
     match error {
         PawError::StoreBusy => KeyError::StoreBusy,
-        PawError::NotText => KeyError::EntryUnreadable { detail: "it is not text".into() },
+        PawError::NotText => KeyError::NotText,
         other => KeyError::EntryUnreadable { detail: other.to_string() },
     }
 }
@@ -231,16 +232,16 @@ impl KeyPort {
                 let session_key = session.unlocked(task.as_ref(), |job| plan.decipher(job, &side, &key))?;
                 // The late answer of a cancelled task is wiped on drop.
                 Job::of(task).commit()?;
-                let plaintext = plan.finish(session_key)?;
-                let opened = crate::entry::opened::OpenedEntry::decrypted(&entry, plaintext, content_id(&ciphertext)).map_err(entry_unreadable)?;
                 let copies = match then {
                     Then::Keep(copies) => copies,
                     Then::Check(after) => {
-                        opened.close();
+                        plan.check(session_key)?;
                         after(session)?;
                         return Ok(KeyOutcome::KeyChecked);
                     }
                 };
+                let plaintext = plan.finish(session_key)?;
+                let opened = crate::entry::opened::OpenedEntry::decrypted(&entry, plaintext, content_id(&ciphertext)).map_err(entry_unreadable)?;
                 // The entry opens even if keeping the copy fails: the
                 // person has already touched the key.
                 let (face_id_until_ms, copy_failed) =

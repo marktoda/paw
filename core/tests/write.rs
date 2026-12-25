@@ -8,10 +8,13 @@
 mod key_common;
 mod support;
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use paw_core::copies::{CopyCache, CopyStatus};
+use paw_core::fault::Fault;
 use paw_core::files::content_id;
 use paw_core::fingerprint::Fingerprint;
 use paw_core::entry::EntryDoc;
@@ -23,14 +26,12 @@ use paw_core::store::PassStore;
 use paw_core::sim::copies::{SimClock, SimKeystore};
 use paw_core::sync::ChangeKind;
 use paw_core::sync::queue;
-use paw_core::lock::StoreDirs;
 use paw_core::write::{
-    DraftField, Draft, FolderRecipients, Keyring, LineStatus, WriteError, WriteStore,
+    DraftField, Draft, FolderRecipients, LineStatus, WriteError,
 };
 use pgp::packet::PublicKey;
-use pgp::types::KeyDetails;
 use key_common::{PIN, decrypt_text};
-use support::{git, move_entry};
+use support::{Store, accept_recipients, git, move_entry, new_entry};
 
 const MARKER: &str = "PLAINTEXT-MARKER-5f1c";
 
@@ -46,41 +47,13 @@ fn card_key() -> PublicKey {
     card().decryption_key().unwrap()
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02X}")).collect()
-}
-
-/// A store cloned from a bare repository, its state directory around it
-/// (as setup lays it out: `state/repo`), and the card's key pinned.
-struct Store {
-    root: tempfile::TempDir,
-    state: PathBuf,
-    repo: PathBuf,
-}
-
 impl Store {
-    fn write(&self) -> WriteStore {
-        WriteStore::open(&self.state)
-    }
-
-    fn dirs(&self) -> StoreDirs {
-        StoreDirs::new(&self.state)
-    }
-
-    fn keyring(&self) -> Keyring {
-        Keyring::open(&self.dirs()).unwrap()
-    }
-
     fn git(&self, args: &[&str]) -> String {
         git(&self.repo, args)
     }
 
     fn head(&self) -> String {
         self.git(&["rev-parse", "HEAD"])
-    }
-
-    fn file(&self, entry: &str) -> Vec<u8> {
-        std::fs::read(self.repo.join(format!("{entry}.gpg"))).unwrap()
     }
 
     fn decrypt(&self, entry: &str) -> String {
@@ -111,30 +84,11 @@ impl Store {
     }
 }
 
-/// A store whose top `.gpg-id` is `gpg_id`, with `files` committed.
+/// [`support::store_with`], with the card's key pinned.
 fn store_with(gpg_id: &str, files: &[(&str, &[u8])]) -> Store {
-    let root = tempfile::tempdir().unwrap();
-    let bare = root.path().join("bare.git");
-    git(root.path(), &["init", "--quiet", "--bare", "--initial-branch=main", bare.to_str().unwrap()]);
-    let seed = root.path().join("seed");
-    git(root.path(), &["clone", "--quiet", bare.to_str().unwrap(), seed.to_str().unwrap()]);
-    std::fs::write(seed.join(".gpg-id"), gpg_id).unwrap();
-    for (path, contents) in files {
-        let file = seed.join(path);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, contents).unwrap();
-    }
-    git(&seed, &["add", "-A"]);
-    git(&seed, &["commit", "--quiet", "-m", "The store."]);
-    git(&seed, &["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
-
-    let state = root.path().join("state");
-    let repo = state.join(paw_core::files::layout::REPO);
-    git(root.path(), &["clone", "--quiet", bare.to_str().unwrap(), repo.to_str().unwrap()]);
-    let mut keyring = Keyring::open(&StoreDirs::new(&state)).unwrap();
-    keyring.pin_card_key(&StoreDirs::new(&state).exclusive().unwrap(), &card_key()).unwrap();
-    keyring.accept_all_recipients_at_setup(&StoreDirs::new(&state).exclusive().unwrap()).unwrap();
-    Store { root, state, repo }
+    let store = support::store_with(gpg_id, files);
+    store.pin(&card_key());
+    store
 }
 
 fn encrypted(text: &str) -> Vec<u8> {
@@ -151,13 +105,6 @@ fn store() -> Store {
             ("Work/Jira.gpg", &encrypted("jira-pw\n")),
         ],
     )
-}
-
-fn new_entry(folder: &str, name: &str, password: &str) -> Draft {
-    let mut draft = Draft::new(folder);
-    draft.set_name(name);
-    draft.set_password(password);
-    draft
 }
 
 fn open(s: &Store, entry: &str) -> Draft {
@@ -285,12 +232,38 @@ fn a_changed_gpg_id_stops_saving_until_it_is_accepted() {
             if gpg_id == ".gpg-id" && *before == [fpr.clone()] && *after == [fpr[24..].to_owned()]),
         "{error:?}"
     );
-    assert_eq!(s.write().folder_recipients("Work").unwrap().accepted_gpg_id.as_deref(), Some(".gpg-id"));
     assert!(s.write().folder_recipients("Work").unwrap().changed);
     assert_eq!(s.head(), head);
 
-    s.keyring().accept_recipients(&s.dirs().exclusive().unwrap(), "Work").unwrap();
+    accept_recipients(&s.dirs(), "Work").unwrap();
     s.write().save(&new_entry("Work", "b", "pw")).unwrap();
+}
+
+#[test]
+fn a_list_that_changed_after_it_was_shown_is_not_accepted() {
+    let s = store();
+    let fpr = card().fingerprint_hex();
+    let record = || std::fs::read(s.state.join(paw_core::files::layout::RECIPIENTS)).unwrap();
+    let shown = |folder: &str| -> Vec<String> {
+        s.write().folder_recipients(folder).unwrap().lines.into_iter().map(|l| l.line).collect()
+    };
+    s.desktop("Work/.gpg-id", format!("{}\n", &fpr[24..]).as_bytes());
+    let read = shown("Work");
+    // Another pull, while the person reads that list.
+    s.desktop("Work/.gpg-id", format!("{fpr}\nstranger@example.com\n").as_bytes());
+    let before = record();
+
+    let error = s.write().accept_recipients("Work", &read).unwrap_err();
+    assert!(
+        matches!(&error, WriteError::RecipientsChanged { gpg_id, before, after }
+            if gpg_id == "Work/.gpg-id" && *before == read && *after == [fpr.clone(), "stranger@example.com".to_owned()]),
+        "{error:?}"
+    );
+    assert_eq!(record(), before);
+    assert!(s.write().folder_recipients("Work").unwrap().changed);
+
+    s.write().accept_recipients("Work", &shown("Work")).unwrap();
+    assert!(!s.write().folder_recipients("Work").unwrap().changed);
 }
 
 /// A commit from "the desktop" that removes `path`, as if pulled.
@@ -314,14 +287,13 @@ fn a_gpg_id_a_pull_adds_deeper_stops_saving_in_that_subtree_until_accepted() {
                 if gpg_id == "Work/.gpg-id" && *before == [fpr.clone()] && *after == [fpr[24..].to_owned()]),
             "{folder}: {error:?}"
         );
-        assert_eq!(s.write().folder_recipients(folder).unwrap().accepted_gpg_id.as_deref(), Some(".gpg-id"));
         assert!(!s.write().folder_recipients(folder).unwrap().writable);
     }
     // Folders the new file does not govern are as they were.
     s.write().save(&new_entry("Personal", "b", "pw")).unwrap();
     s.write().save(&new_entry("", "c", "pw")).unwrap();
 
-    s.keyring().accept_recipients(&s.dirs().exclusive().unwrap(), "Work").unwrap();
+    accept_recipients(&s.dirs(), "Work").unwrap();
     s.write().save(&new_entry("Work", "b", "pw")).unwrap();
     s.write().save(&new_entry("Work/Team", "b", "pw")).unwrap();
     assert_eq!(s.decrypt("Work/Team/b"), "pw\n");
@@ -340,10 +312,9 @@ fn a_gpg_id_a_pull_removes_stops_saving_in_that_subtree_until_accepted() {
             if gpg_id == ".gpg-id" && *before == [fpr[24..].to_owned()] && *after == [fpr.clone()]),
         "{error:?}"
     );
-    assert_eq!(s.write().folder_recipients("Work/Team").unwrap().accepted_gpg_id.as_deref(), Some("Work/.gpg-id"));
     s.write().save(&new_entry("Personal", "b", "pw")).unwrap();
 
-    s.keyring().accept_recipients(&s.dirs().exclusive().unwrap(), "Work").unwrap();
+    accept_recipients(&s.dirs(), "Work").unwrap();
     s.write().save(&new_entry("Work/Team", "b", "pw")).unwrap();
     s.write().save(&new_entry("Work", "c", "pw")).unwrap();
     // Putting the file back is a change again.
@@ -355,13 +326,13 @@ fn a_gpg_id_a_pull_removes_stops_saving_in_that_subtree_until_accepted() {
 fn nothing_is_saved_before_setup_accepts_who_can_open_the_store() {
     let s = store();
     std::fs::remove_file(s.state.join(paw_core::files::layout::RECIPIENTS)).unwrap();
-    s.keyring().pin_card_key(&s.dirs().exclusive().unwrap(), &card_key()).unwrap();
+    s.pin(&card_key());
     let head = s.head();
     assert!(matches!(s.write().save(&new_entry("Work", "a", "pw")).unwrap_err(), WriteError::RecipientsNotConfirmed));
     assert!(!s.write().folder_recipients("Work").unwrap().writable);
     // Saving does not accept anything by itself, and accepting one folder
     // is not setup.
-    assert!(matches!(s.keyring().accept_recipients(&s.dirs().exclusive().unwrap(), "Work").unwrap_err(), WriteError::RecipientsNotConfirmed));
+    assert!(matches!(accept_recipients(&s.dirs(), "Work").unwrap_err(), WriteError::RecipientsNotConfirmed));
     assert_eq!(s.head(), head);
 
     s.keyring().accept_all_recipients_at_setup(&s.dirs().exclusive().unwrap()).unwrap();
@@ -381,7 +352,7 @@ fn adding_commits_one_file_with_pass_wording_as_paw() {
 
     assert_eq!(saved.entry, "Work/gitlab.com");
     assert_eq!(saved.commits.len(), 1);
-    assert_eq!(saved.opened.as_ref().unwrap().content_id(), &content_id(&s.file("Work/gitlab.com")));
+    assert_eq!(saved.opened.content_id(), &content_id(&s.file("Work/gitlab.com")));
     assert_eq!(
         s.last_commit(),
         (vec!["A\tWork/gitlab.com.gpg".into()], "Add given password for Work/gitlab.com to store.".into())
@@ -468,7 +439,7 @@ fn an_edit_rewrites_only_the_changed_line_and_commits_it_as_an_edit() {
         s.last_commit(),
         (vec!["M\tWork/github.com.gpg".into()], "Edit password for Work/github.com using paw.".into())
     );
-    assert_eq!(saved.opened.as_ref().unwrap().content_id(), &content_id(&s.file("Work/github.com")));
+    assert_eq!(saved.opened.content_id(), &content_id(&s.file("Work/github.com")));
 }
 
 #[test]
@@ -477,7 +448,7 @@ fn an_unchanged_edit_commits_nothing() {
     let head = s.head();
     let saved = s.write().save(&open(&s, "Work/github.com")).unwrap();
     assert!(saved.commits.is_empty());
-    assert_eq!(saved.opened.as_ref().unwrap().content_id(), &content_id(&s.file("Work/github.com")));
+    assert_eq!(saved.opened.content_id(), &content_id(&s.file("Work/github.com")));
     assert_eq!(s.head(), head);
 }
 
@@ -568,11 +539,11 @@ fn a_rename_onto_a_taken_name_is_refused() {
 fn store_with_shared_folder() -> (Store, String) {
     let s = store();
     let other = paw_core::sim::fixture::other_key().unwrap();
-    let other_fpr = hex(other.fingerprint().as_bytes());
+    let other_fpr = paw_core::sim::fixture::other_key_fingerprint_hex().unwrap();
     s.desktop("Shared/.gpg-id", format!("{}\n{other_fpr}\n", card().fingerprint_hex()).as_bytes());
-    s.keyring().pin_card_key(&s.dirs().exclusive().unwrap(), &other).unwrap();
+    s.pin(&other);
     // The folder arrived after setup: the person has seen and accepted it.
-    s.keyring().accept_recipients(&s.dirs().exclusive().unwrap(), "Shared").unwrap();
+    accept_recipients(&s.dirs(), "Shared").unwrap();
     (s, other_fpr)
 }
 
@@ -590,7 +561,7 @@ fn a_move_to_other_recipients_re_encrypts() {
         [Recipient::KeyId { id: card_fpr[24..].into() }, Recipient::KeyId { id: other_fpr[24..].into() }]
     );
     assert_eq!(s.decrypt("Shared/github.com"), "old-pw\nlogin: you@example.com\notpauth://totp/x?secret=A\nnote\n");
-    assert_eq!(saved.opened.as_ref().unwrap().content_id(), &content_id(&s.file("Shared/github.com")));
+    assert_eq!(saved.opened.content_id(), &content_id(&s.file("Shared/github.com")));
     let (files, message) = s.last_commit();
     assert_eq!(message, "Rename Work/github.com to Shared/github.com.");
     assert_eq!(files.len(), 2);
@@ -608,7 +579,7 @@ fn a_move_to_a_folder_missing_a_key_is_refused_even_when_open() {
     // Not yet accepted: that comes first.
     let error = move_entry(&s.write(), "Work/github.com", "Shared/github.com", Some(&doc)).unwrap_err();
     assert!(matches!(error, WriteError::RecipientsChanged { .. }), "{error:?}");
-    s.keyring().accept_recipients(&s.dirs().exclusive().unwrap(), "Shared").unwrap();
+    accept_recipients(&s.dirs(), "Shared").unwrap();
     let error = move_entry(&s.write(), "Work/github.com", "Shared/github.com", Some(&doc)).unwrap_err();
 
     assert!(matches!(error, WriteError::MissingRecipients { missing, .. } if missing == ["backup@example.com"]));
@@ -703,6 +674,136 @@ fn a_move_with_re_encryption_can_be_undone() {
     s.clean();
 }
 
+// --- a checkout that fails -------------------------------------------------
+
+/// What a change that was not made must leave alone, byte for byte: refs,
+/// `HEAD`, the index file and the working copy, its folders included.
+#[derive(Debug, PartialEq)]
+struct Snapshot {
+    refs: String,
+    head: Vec<u8>,
+    index: Vec<u8>,
+    files: BTreeMap<PathBuf, Vec<u8>>,
+    folders: BTreeSet<PathBuf>,
+}
+
+fn snapshot(s: &Store) -> Snapshot {
+    let git_dir = s.repo.join(".git");
+    let files = all_files(&s.repo).into_iter().filter(|(path, _)| !path.starts_with(&git_dir)).collect();
+    let mut folders = BTreeSet::new();
+    let mut stack = vec![s.repo.clone()];
+    while let Some(folder) = stack.pop() {
+        let children = std::fs::read_dir(&folder).unwrap().map(|child| child.unwrap().path());
+        stack.extend(children.filter(|path| path.is_dir() && *path != git_dir));
+        folders.insert(folder);
+    }
+    Snapshot {
+        refs: s.git(&["for-each-ref", "--format=%(refname) %(objectname)"]),
+        head: std::fs::read(git_dir.join("HEAD")).unwrap(),
+        index: std::fs::read(git_dir.join("index")).unwrap(),
+        files,
+        folders,
+    }
+}
+
+/// `change` fails and changes nothing while `locked` cannot be written in,
+/// as on a full disk, and is made once it can. The working copy has files
+/// of its own meanwhile, which are never touched.
+fn fails_whole_then_succeeds(s: &Store, locked: &str, change: impl Fn() -> Result<(), WriteError>) {
+    std::fs::write(s.repo.join("Work/stray"), "untracked").unwrap();
+    std::fs::write(s.repo.join("Work/Jira.gpg"), "changed elsewhere").unwrap();
+    std::fs::create_dir_all(s.repo.join(locked)).unwrap();
+    let allow = |mode| std::fs::set_permissions(s.repo.join(locked), std::fs::Permissions::from_mode(mode)).unwrap();
+    let before = snapshot(s);
+
+    allow(0o500);
+    let result = change();
+    allow(0o700);
+
+    let error = result.unwrap_err();
+    assert!(matches!(&error, WriteError::Fault { fault: Fault::Local { .. } }), "{error:?}");
+    assert!(!error.to_string().contains("putting the store back"), "{error}");
+    assert_eq!(snapshot(s), before);
+
+    change().unwrap();
+    assert_eq!(std::fs::read_to_string(s.repo.join("Work/stray")).unwrap(), "untracked");
+    assert_eq!(std::fs::read_to_string(s.repo.join("Work/Jira.gpg")).unwrap(), "changed elsewhere");
+    assert_eq!(s.git(&["status", "--porcelain"]), "M Work/Jira.gpg\n?? Work/stray");
+}
+
+#[test]
+fn a_save_whose_checkout_fails_changes_nothing() {
+    let s = store();
+    fails_whole_then_succeeds(&s, "Locked", || s.write().save(&new_entry("Locked", "x", "pw")).map(drop));
+    assert_eq!(s.decrypt("Locked/x"), "pw\n");
+    assert_eq!(s.queued(), [(ChangeKind::Added, "Locked/x".into(), None)]);
+}
+
+#[test]
+fn a_rename_whose_checkout_fails_changes_nothing() {
+    let s = store();
+    // The old file is removed before the new one cannot be written.
+    fails_whole_then_succeeds(&s, "Locked", || move_entry(&s.write(), "Work/github.com", "Locked/github.com", None).map(drop));
+    assert_eq!(s.queued(), [(ChangeKind::Renamed, "Locked/github.com".into(), Some("Work/github.com".into()))]);
+}
+
+#[test]
+fn an_edit_that_also_renames_is_made_whole_or_not_at_all() {
+    let s = store();
+    // The file differs from the last commit: what is put back is the file.
+    std::fs::write(s.repo.join("Work/github.com.gpg"), encrypted("not committed\n")).unwrap();
+    let mut draft = open(&s, "Work/github.com");
+    draft.set_folder("Locked");
+    draft.set_password("new-pw");
+    fails_whole_then_succeeds(&s, "Locked", || s.write().save(&draft).map(drop));
+    assert_eq!(s.queued().len(), 2);
+    assert!(s.decrypt("Locked/github.com").starts_with("new-pw\n"));
+}
+
+#[test]
+fn a_delete_whose_checkout_fails_changes_nothing() {
+    let s = store_with(&format!("{}\n", card().fingerprint_hex()), &[
+        ("Work/Jira.gpg", &encrypted("jira-pw\n")),
+        ("Locked/x.gpg", &encrypted("pw\n")),
+    ]);
+    fails_whole_then_succeeds(&s, "Locked", || s.write().delete("Locked/x").map(drop));
+    assert_eq!(s.queued(), [(ChangeKind::Deleted, "Locked/x".into(), None)]);
+}
+
+#[test]
+fn names_with_pattern_characters_are_put_back_literally() {
+    let s = store();
+    s.write().save(&new_entry("Work", "*", "star")).unwrap();
+    fails_whole_then_succeeds(&s, "Locked", || move_entry(&s.write(), "Work/*", "Locked/*", None).map(drop));
+    assert_eq!(s.decrypt("Work/github.com").lines().next(), Some("old-pw"));
+}
+
+#[test]
+fn a_save_with_no_branch_checked_out_moves_head_alone() {
+    let s = store();
+    s.git(&["checkout", "--quiet", "--detach"]);
+    let main = s.git(&["rev-parse", "main"]);
+
+    let saved = s.write().save(&new_entry("Work", "x", "pw")).unwrap();
+
+    assert_eq!(s.git(&["rev-parse", "HEAD"]), saved.commits[0]);
+    assert_eq!(s.git(&["rev-parse", "--abbrev-ref", "HEAD"]), "HEAD");
+    assert_eq!(s.git(&["rev-parse", "main"]), main);
+    s.clean();
+}
+
+#[test]
+fn a_rename_does_not_remove_a_folder_with_the_new_file_name() {
+    let s = store();
+    std::fs::create_dir(s.repo.join("Work/x.gpg")).unwrap();
+    std::fs::write(s.repo.join("Work/x.gpg/stray"), "untracked").unwrap();
+    let before = snapshot(&s);
+
+    move_entry(&s.write(), "Work/Jira", "Work/x", None).unwrap_err();
+
+    assert_eq!(snapshot(&s), before);
+}
+
 // --- no plaintext on disk --------------------------------------------------
 
 #[test]
@@ -792,7 +893,7 @@ fn a_save_returns_the_entry_as_saved_open() {
 
     let saved = writer(&s).save(draft, None, 0).unwrap();
 
-    let entry = saved.opened.unwrap();
+    let entry = saved.opened;
     assert_eq!(entry.password().as_deref(), Some("new-pw"));
     assert_eq!(entry.username().as_deref(), Some("you@example.com"));
     assert!(saved.follow_up_failures.is_empty());
@@ -829,7 +930,7 @@ fn a_new_entry_gets_a_copy_for_the_chosen_length() {
         c.cache.status("Work/fresh", &content_id(&s.file("Work/fresh"))).unwrap(),
         CopyStatus::Available { until_ms: 1_790_000_000_000 + 3_600_000 }
     );
-    assert_eq!(*c.cache.open("Work/fresh", outcome.opened.as_ref().unwrap().content_id(), "test").unwrap(), b"pw\n");
+    assert_eq!(*c.cache.open("Work/fresh", outcome.opened.content_id(), "test").unwrap(), b"pw\n");
 }
 
 #[test]
@@ -887,7 +988,7 @@ fn a_move_of_an_open_entry_takes_its_copy_along() {
     assert_eq!(outcome.face_id_until_ms, Some(1_790_000_000_000 + 3_600_000));
     let live: Vec<String> = c.cache.list().unwrap().into_iter().map(|l| l.entry).collect();
     assert_eq!(live, ["Shared/github.com"]);
-    assert!(c.cache.open("Shared/github.com", outcome.opened.as_ref().unwrap().content_id(), "test").unwrap().starts_with(b"old-pw\n"));
+    assert!(c.cache.open("Shared/github.com", outcome.opened.content_id(), "test").unwrap().starts_with(b"old-pw\n"));
 }
 
 #[test]

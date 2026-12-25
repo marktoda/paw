@@ -24,8 +24,9 @@ struct OpenSession: Identifiable {
     let ref: EntryRef
     let entry: OpenedEntry
     let view: EntryView
-    /// It had a Face ID copy when it opened: it closes when the copy ends.
-    var hadCopy = false
+    /// It had a Face ID copy when it opened, or once a save replaced it:
+    /// it closes when the copy ends.
+    let hadCopy: Bool
 }
 
 struct KeyRequest: Identifiable {
@@ -260,11 +261,8 @@ final class AppModel {
     private func faceIdFinished(_ entry: EntryRef, result: Result<FaceIdOpen, Error>) {
         switch result {
         case .success(.opened(let opened)):
-            noteOpened(opened, path: entry.path)
-            let session = OpenSession(
-                ref: entry, entry: opened, view: opened.view(), hadCopy: copies.copy(of: entry.path) != nil)
-            sessions[session.id] = session
-            show(.entry(session.id))
+            // It was read from its copy.
+            show(.entry(entryOpened(opened, of: entry, hadCopy: true)))
         case .success(.needsKey):
             openWithKey(entry)
         case .failure(let error):
@@ -272,10 +270,15 @@ final class AppModel {
         }
     }
 
-    private func noteOpened(_ opened: OpenedEntry, path: String) {
-        recentPaths.removeAll { $0 == path }
-        recentPaths.insert(path, at: 0)
-        storeSession.live.opened.send(EntryOpened(entry: opened, path: path))
+    /// An entry opened, with the key or with Face ID: a recent one from
+    /// now on, and a session, whose id this returns.
+    private func entryOpened(_ opened: OpenedEntry, of entry: EntryRef, hadCopy: Bool) -> UUID {
+        recentPaths.removeAll { $0 == entry.path }
+        recentPaths.insert(entry.path, at: 0)
+        storeSession.live.opened.send(EntryOpened(entry: opened, path: entry.path))
+        let session = OpenSession(ref: entry, entry: opened, view: opened.view(), hadCopy: hadCopy)
+        sessions[session.id] = session
+        return session.id
     }
 
     func session(_ id: UUID) -> OpenSession? {
@@ -283,11 +286,15 @@ final class AppModel {
     }
 
     /// A save changed an open entry: the screen shows `entry`, the saved
-    /// text, under the same id, and the text it showed is wiped.
-    func replaceSession(_ id: UUID, ref: EntryRef, entry: OpenedEntry) {
-        let hadCopy = sessions[id]?.hadCopy ?? false
+    /// text, under the same id, and the text it showed is wiped. One that
+    /// had closed under the form is open again.
+    private func replaceSession(_ id: UUID, with saved: Saved) {
+        // A copy the save couldn't seal again still closes the entry.
+        let hadCopy = saved.faceIdUntilMs != nil || sessions[id]?.hadCopy == true
         sessions[id]?.entry.close()
-        sessions[id] = OpenSession(id: id, ref: ref, entry: entry, view: entry.view(), hadCopy: hadCopy)
+        closedEntries[id] = nil
+        sessions[id] = OpenSession(
+            id: id, ref: EntryRef(path: saved.entry), entry: saved.opened, view: saved.opened.view(), hadCopy: hadCopy)
     }
 
     /// Closes an open entry on screen: its text is wiped, and its route
@@ -311,7 +318,7 @@ final class AppModel {
     private func storeChanged(_ changed: StoreChanged) {
         let renamed: StoreChange.Renamed?
         switch changed.change {
-        case .wrote(_, let rename):
+        case .wrote(let rename):
             renamed = rename
         case .synced, .reencrypted:
             renamed = nil
@@ -353,11 +360,7 @@ final class AppModel {
         case .notice(let notice): self.notice = notice
         case .settings: showsSettings = true
         case .saved(let id, let saved):
-            if let opened = saved.opened {
-                replaceSession(id, ref: EntryRef(path: saved.entry), entry: opened)
-            } else {
-                leave(.entry(id))
-            }
+            replaceSession(id, with: saved)
         case .deleted(let id):
             leaveDeleted(id)
         }
@@ -415,6 +418,7 @@ final class AppModel {
     func lockNow() {
         let ended = copies.list.count
         locks += 1
+        notice = nil
         keyTask.cancelAll()
         keyPort.session()?.forgetPin()
         // A Face ID open that started before this finishes into a locked
@@ -423,8 +427,14 @@ final class AppModel {
         pendingRoute = nil
         setPath([])
         storeSession.clipboard.clearIfOurs()
-        copies.change { try $0.lockNow() }
-        toast = Toast(text: lockedToast(ended: ended))
+        do {
+            try copies.tryChange { try $0.lockNow() }
+            toast = Toast(text: lockedToast(ended: ended))
+        } catch {
+            notice = Notice(
+                problem: "Couldn't lock your passwords",
+                nextStep: "Some may still open with Face ID. Try Lock now again.")
+        }
     }
 
     /// The core forgets the PIN after 15 minutes in the background, on the
@@ -500,11 +510,7 @@ extension AppModel {
     /// The entry is open: it is pushed once the sheet has gone. A copy that
     /// was asked for and not kept is said on Home.
     private func opened(_ opened: KeyOpen.Opened, entry: EntryRef) {
-        noteOpened(opened.entry, path: entry.path)
-        let session = OpenSession(
-            ref: entry, entry: opened.entry, view: opened.entry.view(), hadCopy: opened.faceIdUntilMs != nil)
-        sessions[session.id] = session
-        pendingRoute = .entry(session.id)
+        pendingRoute = .entry(entryOpened(opened.entry, of: entry, hadCopy: opened.faceIdUntilMs != nil))
         if let error = opened.copyFailed {
             notice = Notice(problem: "Face ID couldn't keep a copy", nextStep: describe(error))
         }

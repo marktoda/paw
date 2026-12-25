@@ -46,11 +46,12 @@ mod transport;
 
 pub use account::{GitHubAccount, SignOutReport};
 pub use device::{DeviceCode, DeviceSignIn, PollClock, SignInState, SystemPollClock};
-pub use refresh::{BackgroundOutcome, BackgroundRefreshReport, BackgroundStop, GitHubLink, RefreshDecision, RefreshStep};
+pub use refresh::{BackgroundOutcome, BackgroundStop, GitHubLink, RefreshStep};
 pub use repos::{GitHubRepository, RepositoryList};
 pub use session::{TokenVault, VaultError};
 
 use crate::fault::Fault;
+use crate::git_transport::DOWNLOAD_LIMIT;
 use crate::remote::RemoteFailure;
 
 /// paw's GitHub App's client id. Public: it identifies the app, it is not
@@ -82,6 +83,7 @@ struct Simulation {
     /// Its store (`owner/name`) and the SSH address of the simulated host
     /// it is cloned from.
     store: Option<(String, String)>,
+    download_limit: u64,
 }
 
 impl Endpoints {
@@ -105,8 +107,27 @@ impl Endpoints {
             web: web.trim_end_matches('/').into(),
             api: api.trim_end_matches('/').into(),
             client_id: client_id.into(),
-            simulation: Some(Simulation { store: ssh_address }),
+            simulation: Some(Simulation { store: ssh_address, download_limit: DOWNLOAD_LIMIT }),
         }
+    }
+
+    /// These endpoints of a simulated GitHub, with `bytes` as the most one
+    /// fetch may receive.
+    #[cfg(feature = "sim")]
+    pub fn with_download_limit(mut self, bytes: u64) -> Self {
+        if let Some(simulation) = &mut self.simulation {
+            simulation.download_limit = bytes;
+        }
+        self
+    }
+
+    /// The most one fetch may receive, in bytes.
+    pub(crate) fn download_limit(&self) -> u64 {
+        #[cfg(feature = "sim")]
+        if let Some(simulation) = &self.simulation {
+            return simulation.download_limit;
+        }
+        DOWNLOAD_LIMIT
     }
 
     pub(crate) fn is_simulated(&self) -> bool {

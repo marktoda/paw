@@ -127,13 +127,13 @@ struct KeyDiagnosticsView: View {
     /// core/tests/settings.rs); the app gives only what it alone knows.
     private func copyReport() {
         let facts = DiagnosticsFacts(
-            appVersion: Self.bundleString("CFBundleShortVersionString"),
-            appBuild: Self.bundleString("CFBundleVersion"),
+            appVersion: BuildStamp.commit ?? "unknown",
+            appBuild: BuildStamp.configuration ?? "unknown",
             systemVersion: "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)",
             deviceModel: Device.model,
             lastSync: model.storeSession.syncing?.pillState.lastSync,
             lastCheckedMs: model.storeSession.syncing?.lastChecked.map { Int64($0.timeIntervalSince1970 * 1000) })
-        let stateDir = model.storeSession.stateDir
+        let stateDir = model.storeSession.live.stateDir
         let port = model.storeSession.keyPort
         let github = model.storeSession.gitHub?.core
         let copies = model.copies.cache
@@ -147,10 +147,6 @@ struct KeyDiagnosticsView: View {
             Self.copyForDesktop(text)
             copiedReport = text
         }
-    }
-
-    private static func bundleString(_ key: String) -> String {
-        Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "not recorded"
     }
 
     // MARK: Key log
@@ -225,7 +221,7 @@ struct KeyDiagnosticsView: View {
             try model.storeSession.keyPort.clearKeyLog()
             logProblem = nil
         } catch {
-            logProblem = String(describing: error)
+            logProblem = describe(error)
         }
         loadLog()
     }

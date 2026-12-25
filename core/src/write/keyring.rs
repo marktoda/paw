@@ -155,9 +155,8 @@ pub struct FolderRecipients {
     /// The recipients differ from the ones accepted for this folder: another
     /// `.gpg-id` governs it now, or its contents changed.
     pub changed: bool,
-    /// The `.gpg-id` that governed the folder as accepted, if any.
-    pub accepted_gpg_id: Option<String>,
-    /// Its key lines as accepted.
+    /// The key lines of the `.gpg-id` that governed the folder as accepted;
+    /// empty if none did.
     pub accepted_lines: Vec<String>,
     /// Whether paw can save in the folder now: confirmed, unchanged, and
     /// every line ready.
@@ -262,9 +261,9 @@ impl Keyring {
         self.store.repo_dir()
     }
 
-    /// Every `.gpg-id` committed in the store (its current branch), outside
-    /// hidden folders, as `(path, bytes)`, e.g. `.gpg-id` and
-    /// `archive/.gpg-id`.
+    /// Every `.gpg-id` committed in the store (its current branch) that can
+    /// govern an entry paw shows or saves, as `(path, bytes)`, e.g.
+    /// `.gpg-id` and `archive/.gpg-id`: none in a hidden folder.
     pub(crate) fn committed_gpg_ids(&self) -> Result<Vec<(String, Vec<u8>)>, Fault> {
         let git = |e: git2::Error| Fault::local(format!("could not read the store: {}", e.message()));
         let OpenStore { repo, .. } = OpenStore::open(&self.store)?;
@@ -273,7 +272,6 @@ impl Keyring {
         tree.walk(git2::TreeWalkMode::PreOrder, |folder, entry| {
             let name = entry.name().unwrap_or_default();
             if entry.kind() == Some(git2::ObjectType::Tree) {
-                // Hidden folders (`.git`-like, `.extensions`) are not the store's.
                 return if crate::path::is_hidden(name) { git2::TreeWalkResult::Skip } else { git2::TreeWalkResult::Ok };
             }
             if name == crate::path::GPG_ID
@@ -289,7 +287,7 @@ impl Keyring {
     }
 
     fn save(&self, held: &Exclusive) -> Result<(), Fault> {
-        debug_assert!(held.covers(self.store.lock()), "the keyring changed without its store's lock");
+        debug_assert!(held.covers(&self.store), "the keyring changed without its store's lock");
         let mut text = format!("{HEADER}\n");
         for key in &self.keys {
             text.push_str(&format!("key {} card - - - - {}\n", key.fingerprint, B64.encode(key_bytes(&key.key)?)));
@@ -383,7 +381,6 @@ impl Keyring {
             lines,
             confirmed,
             changed,
-            accepted_gpg_id: accepted.map(|a| a.path.clone()),
             accepted_lines: accepted.map(|a| parse_gpg_id(&a.text)).unwrap_or_default(),
         })
     }
@@ -443,14 +440,22 @@ impl Keyring {
     }
 
     /// Accepts the recipients `folder` has now, after the person has seen
-    /// what changed: the `.gpg-id` that governs it now is recorded, and any
-    /// accepted one between it and the folder that no longer exists is
-    /// dropped. Other folders' records are left as they are.
-    pub fn accept_recipients(&mut self, held: &Exclusive, folder: &str) -> Result<(), WriteError> {
+    /// them: `shown` is the key lines they were shown
+    /// ([`FolderRecipients::lines`]), and if the folder has others by now it
+    /// is refused with [`WriteError::RecipientsChanged`]. The `.gpg-id` that
+    /// governs the folder now is recorded, and any accepted one between it
+    /// and the folder that no longer exists is dropped. Other folders'
+    /// records are left as they are.
+    pub fn accept_recipients(&mut self, held: &Exclusive, folder: &str, shown: &[String]) -> Result<(), WriteError> {
         let (path, bytes) = governing_gpg_id(self.repo(), folder)?;
         let Some(accepted) = self.accepted.as_mut() else {
             return Err(WriteError::RecipientsNotConfirmed);
         };
+        let text = gpg_id_text(&path, &bytes)?.to_owned();
+        let lines = parse_gpg_id(&text);
+        if lines != shown {
+            return Err(WriteError::RecipientsChanged { gpg_id: path, before: shown.to_vec(), after: lines });
+        }
         let governing_dir = folder_of_gpg_id(&path);
         // `.gpg-id` files in the folder or above it, below the governing one:
         // they were removed, or the governing one would be among them.
@@ -458,7 +463,6 @@ impl Keyring {
             let gone = gpg_id_in(at);
             accepted.retain(|a| a.path != gone);
         }
-        let text = gpg_id_text(&path, &bytes)?.to_owned();
         accepted.retain(|a| a.path != path);
         accepted.push(Accepted { sha: sha256_hex(&bytes), text, path });
         Ok(self.save(held)?)

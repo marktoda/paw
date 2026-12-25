@@ -19,10 +19,10 @@ use paw_core::remote::RemoteFailure;
 use paw_core::sync::operation::SyncState;
 use paw_core::sync::queue;
 use paw_core::sync::{
-    self, ChangeKind, Cloned, Connection, HostKeyPin, IntegrateReport, Integration, KeptBoth,
-    RecipientsChange, SyncError,
+    self, ChangeKind, Cloned, Connection, HostKeyPin, IntegrateReport, Integration, KeptBoth, SyncError,
 };
 use paw_core::lock::StoreDirs;
+use paw_core::task::StoreSync;
 use paw_core::write::{Author, WriteStore};
 use key_common::{PIN, signer, sync_failure};
 use support::{GitServer, git, move_entry};
@@ -498,13 +498,7 @@ fn replaced_remote_history_is_not_integrated_until_the_person_decides() {
 
     let outcome = steps::integrate(&w.store).unwrap();
 
-    match outcome {
-        Integration::RemoteReplaced(replaced) => {
-            assert_eq!(replaced.remote, new_tip);
-            assert_eq!(replaced.unpushed, 1);
-        }
-        other => panic!("expected RemoteReplaced, got {other:?}"),
-    }
+    assert_eq!(outcome, Integration::RemoteReplaced);
     assert_eq!(snapshot(phone(&w)), before);
 
     // "Use the server's store and keep my changes."
@@ -525,7 +519,7 @@ fn replaced_remote_history_can_be_taken_without_the_local_changes() {
     desktop_git(&w, &["reset", "--quiet", "--hard", "HEAD~1"]);
     desktop_git(&w, &["push", "--quiet", "--force", "origin", "HEAD:refs/heads/main"]);
     let new_tip = w.server.tip();
-    assert!(matches!(pull(&w).unwrap(), Integration::RemoteReplaced(_)));
+    assert_eq!(pull(&w).unwrap(), Integration::RemoteReplaced);
 
     sync::accept_replaced_remote(&w.store, false).unwrap();
 
@@ -533,6 +527,32 @@ fn replaced_remote_history_can_be_taken_without_the_local_changes() {
     assert!(!phone(&w).join("web/mine.gpg").exists());
     assert!(!phone(&w).join(".gpg-id").exists());
     clean(&w);
+}
+
+#[test]
+fn a_replaced_history_is_still_known_after_a_relaunch_until_it_is_taken_or_put_back() {
+    let w = world();
+    let address = format!("{}\n", w.server.sim.address());
+    std::fs::write(w.state.path().join(paw_core::files::layout::REMOTE), address).unwrap();
+    let relaunched = || StoreSync::open(w.state.path().to_string_lossy().into_owned()).unwrap();
+    phone_write(&w, "web/mine.gpg", "mine");
+    assert!(!relaunched().remote_replaced().unwrap());
+
+    let old_tip = w.server.tip();
+    desktop_git(&w, &["reset", "--quiet", "--hard", "HEAD~1"]);
+    desktop_git(&w, &["push", "--quiet", "--force", "origin", "HEAD:refs/heads/main"]);
+    assert_eq!(pull(&w).unwrap(), Integration::RemoteReplaced);
+    assert!(relaunched().remote_replaced().unwrap());
+
+    desktop_git(&w, &["push", "--quiet", "origin", &format!("{old_tip}:refs/heads/main")]);
+    integrated(&w);
+    assert!(!relaunched().remote_replaced().unwrap());
+
+    desktop_git(&w, &["push", "--quiet", "--force", "origin", "HEAD:refs/heads/main"]);
+    pull(&w).unwrap();
+    assert!(relaunched().remote_replaced().unwrap());
+    relaunched().accept_replaced_remote(true).unwrap();
+    assert!(!relaunched().remote_replaced().unwrap());
 }
 
 #[test]
@@ -545,10 +565,7 @@ fn a_replaced_remote_can_be_taken_over_a_commit_paw_did_not_make() {
     desktop_git(&w, &["push", "--quiet", "--force", "origin", "HEAD:refs/heads/main"]);
     let new_tip = w.server.tip();
 
-    match pull(&w).unwrap() {
-        Integration::RemoteReplaced(replaced) => assert_eq!(replaced.unpushed, 1),
-        other => panic!("expected RemoteReplaced, got {other:?}"),
-    }
+    assert_eq!(pull(&w).unwrap(), Integration::RemoteReplaced);
 
     sync::accept_replaced_remote(&w.store, false).unwrap();
     assert_eq!(head(&w), new_tip);
@@ -556,7 +573,7 @@ fn a_replaced_remote_can_be_taken_over_a_commit_paw_did_not_make() {
 }
 
 #[test]
-fn a_change_to_a_gpg_id_is_reported_with_both_versions() {
+fn a_changed_and_an_added_gpg_id_are_reported() {
     let w = world();
     phone_write(&w, "web/mine.gpg", "mine");
     desktop_write(&w, ".gpg-id", "AAAA1111\nBBBB2222 # the backup key\n");
@@ -564,29 +581,20 @@ fn a_change_to_a_gpg_id_is_reported_with_both_versions() {
 
     let report = integrated(&w);
 
-    assert_eq!(
-        report.recipients_changed,
-        [
-            RecipientsChange { path: ".gpg-id".into(), before: vec!["AAAA1111".into()], after: vec!["AAAA1111".into(), "BBBB2222".into()] },
-            RecipientsChange { path: "work/.gpg-id".into(), before: vec![], after: vec!["CCCC3333".into()] },
-        ]
-    );
+    assert_eq!(report.recipients_changed, [".gpg-id", "work/.gpg-id"]);
     // Reported, and integrated all the same.
     assert_eq!(report.replayed, 1);
 }
 
 #[test]
-fn a_gpg_id_that_is_not_utf8_is_reported_as_far_as_it_reads() {
+fn a_gpg_id_in_a_hidden_folder_is_reported_too() {
     let w = world();
-    std::fs::write(w.desktop.path().join(".gpg-id"), b"AAAA1111\nBBBB\xff2222\n").unwrap();
-    desktop_push(&w, "Edit .gpg-id on the desktop.");
+    desktop_write(&w, ".private/.gpg-id", "CCCC3333\n");
 
     let report = integrated(&w);
 
-    assert_eq!(
-        report.recipients_changed,
-        [RecipientsChange { path: ".gpg-id".into(), before: vec!["AAAA1111".into()], after: vec!["AAAA1111".into(), "BBBB\u{FFFD}2222".into()] }]
-    );
+    // `pass` can keep entries there, though paw does not show them.
+    assert_eq!(report.recipients_changed, [".private/.gpg-id"]);
 }
 
 // --- one sync, one login ---------------------------------------------------
@@ -602,7 +610,7 @@ fn a_sync_fetches_replays_and_pushes_with_one_signature() {
     let report = steps::sync(&w.server.remote(), &signer(&w.card), &w.store, true).unwrap();
 
     assert_eq!(report.state, SyncState::UpToDate);
-    assert_eq!((report.integration.replayed, report.pushed, report.retried), (2, 2, false));
+    assert_eq!((report.integration.replayed, report.pushed), (2, 2));
     assert_eq!(w.card.authentication_count() - signatures, 1);
     assert_eq!(w.server.tip(), head(&w));
     assert_eq!(git(&w.server.bare(), &["show", "main:web/theirs.gpg"]), "theirs");
@@ -619,7 +627,7 @@ fn a_sync_whose_push_meets_a_moved_remote_retries_on_the_same_login() {
 
     let report = steps::sync(&w.server.remote(), &signer(&w.card), &w.store, true).unwrap();
 
-    assert!(report.retried);
+    assert_eq!((report.state, report.pushed), (SyncState::UpToDate, 1));
     assert_eq!(w.server.logins() - logins, 1);
     assert_eq!(
         w.server.services().last().unwrap(),
@@ -670,7 +678,7 @@ fn a_sync_onto_replaced_history_stops_before_pushing() {
 
     let report = steps::sync(&w.server.remote(), &signer(&w.card), &w.store, true).unwrap();
 
-    assert!(matches!(report.state, SyncState::RemoteReplaced { .. }), "{report:?}");
+    assert!(matches!(report.state, SyncState::RemoteReplaced), "{report:?}");
     assert_eq!(w.server.tip(), remote);
 }
 

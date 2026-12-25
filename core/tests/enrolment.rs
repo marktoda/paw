@@ -12,17 +12,7 @@ use paw_core::key::{KeyError, KeyIdentity, KeyPort, enrolment};
 use paw_core::task::LoginPurpose;
 use paw_core::task::KeyTaskState;
 use paw_core::sim::copies::SimClock;
-use paw_core::sim::{SimOptions, SimTouch, SimulatedKey};
-
-fn other_key() -> Arc<SimulatedKey> {
-    SimulatedKey::other_with_options(SimOptions {
-        pin: PIN.into(),
-        decrypt_touch: false,
-        auth_touch: false,
-        touch_timeout: WAIT,
-        extended_length: false,
-    })
-}
+use paw_core::sim::{SimTouch, SimulatedKey};
 
 fn identity(sim: &SimulatedKey, serial: &str) -> KeyIdentity {
     KeyIdentity {
@@ -111,7 +101,7 @@ fn a_recorded_key_is_accepted_and_a_port_loading_the_record_refuses_another() {
     let state_dir = tempfile::tempdir().unwrap();
     let dir = state_dir.path().to_string_lossy().into_owned();
     let store = paw_core::lock::StoreDirs::new(state_dir.path());
-    enrolment::save_enrolment(&store, &store.exclusive().unwrap(), &identity(&other, "87654321")).unwrap();
+    enrolment::save_enrolment(&store.exclusive().unwrap(), &identity(&other, "87654321")).unwrap();
 
     let port = KeyPort::new(SimClock::new(1_790_000_000_000));
     assert_eq!(port.load_enrolled_key(dir.clone()).unwrap(), Some(identity(&other, "87654321")));

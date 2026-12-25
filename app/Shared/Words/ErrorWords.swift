@@ -10,6 +10,10 @@ enum StoreBusyWords {
     static let line = "\(problem). \(nextStep)"
 }
 
+/// An entry that decrypted to something else than text, whether the key or
+/// Face ID opened it.
+let notTextSentence = "This entry is not text, so paw cannot show it."
+
 /// Whether `error` says the store was busy: trying again will work, and the
 /// store is not broken.
 func isStoreBusy(_ error: Swift.Error) -> Bool {
@@ -59,7 +63,7 @@ private func oneLine(_ error: Swift.Error) -> String {
     case .StoreBusy:
         return StoreBusyWords.line
     case .NotText:
-        return "This entry is not text, so paw cannot show it."
+        return notTextSentence
     case .InvalidField(let message):
         return message
     case .CopyUnavailable:

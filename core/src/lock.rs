@@ -7,7 +7,7 @@
 //! fails with "failed to create locked file ...: File exists"), or a reader
 //! can list a working copy that a checkout is halfway through.
 //!
-//! [`StoreLock`] names a store's lock. It has two layers:
+//! [`StoreDirs`] names a store and its lock. The lock has two layers:
 //!
 //! - **In the process**, a readers-writer gate per store, keyed by the
 //!   store's canonical directory, so threads queue (a waiting writer goes
@@ -29,37 +29,39 @@
 //! slow may be under it. The fetch and push locks are in-process only:
 //! only the app fetches and sends (the extension must never do either), so
 //! the push lock also keeps what a push has on the network
-//! ([`StoreLock::being_sent`]).
+//! ([`StoreDirs::being_sent`]).
 //!
-//! **Which lock.** A store's repository is always `<state>/repo`
-//! ([`StoreDirs`]), and its lock is the state directory's.
+//! **Which lock.** A store's repository is always `<state>/repo`, and its
+//! lock is the state directory's.
 //!
 //! **Evidence, not re-entry.** Code that changes a store takes an
 //! [`Exclusive`] as a parameter, and code that reads it under the lock a
 //! [`Shared`] (an [`Exclusive`] is one too), so neither can be called
 //! without the lock held; public entry points take the lock and pass it
-//! down. As a safety net a thread that already holds a store's lock and
-//! asks for it again gets a nested guard instead of waiting on itself
-//! (asking to change a store it is only reading is refused with an error),
-//! so no public function can deadlock on its own thread.
+//! down. The [`Exclusive`] says which store it holds, and what writes the
+//! state files it guards is given nothing else to write to. As a safety net
+//! a thread that already holds a store's lock and asks for it again gets a
+//! nested guard instead of waiting on itself (asking to change a store it
+//! is only reading is refused with an error), so no public function can
+//! deadlock on its own thread.
 //!
 //! **Stale git locks.** paw writes git's own files only with the exclusive
 //! lock held, so a `*.lock` file that git left in `.git` (`index.lock`,
 //! `refs/.../main.lock`) when a holder was killed can only be dead: taking
 //! the exclusive lock removes them ([`remove_stale_git_locks`]). Fetches
 //! write objects, their private refs and `shallow.lock` without the store
-//! lock, under the store's fetch lock ([`StoreLock::fetching`]), which
-//! cleans those itself.
+//! lock, under the store's fetch lock ([`StoreDirs::fetching`]): taking
+//! that removes theirs ([`remove_stale_fetch_locks`]).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, Weak};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use crate::PawError;
+use crate::{PawError, locked};
 
 /// What every error type's `StoreBusy` says.
 pub const STORE_BUSY: &str =
@@ -90,13 +92,6 @@ struct Lock {
     file: Option<PathBuf>,
 }
 
-/// A store's locks. Cheap to make; nothing is taken until asked.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StoreLock {
-    /// The store's state directory, canonical.
-    root: PathBuf,
-}
-
 /// `path` with every link resolved, as far as it exists: the part that
 /// does not exist yet is kept as written. So a store's lock is the same
 /// before and after its directory is made.
@@ -111,20 +106,25 @@ fn canonical(path: &Path) -> PathBuf {
 }
 
 /// One store: its state directory, the repository in it at
-/// [`crate::files::layout::REPO`], and its lock. Every function that works
-/// on a store is given this. Making one creates nothing: only setup makes
-/// a store's directory.
+/// [`crate::files::layout::REPO`], and its locks. Every function that works
+/// on a store is given this. Making one creates nothing (only setup makes
+/// a store's directory) and takes no lock.
 #[derive(Clone, Debug)]
 pub struct StoreDirs {
     state: PathBuf,
     repo: PathBuf,
-    lock: StoreLock,
+    /// The state directory, canonical: what names the store's locks, so that
+    /// every way to write one directory is one store.
+    root: PathBuf,
 }
 
 impl StoreDirs {
     pub fn new(state_dir: &Path) -> Self {
-        let lock = StoreLock::for_state_dir(state_dir);
-        Self { state: state_dir.to_path_buf(), repo: crate::files::layout::repo_dir(state_dir), lock }
+        Self {
+            state: state_dir.to_path_buf(),
+            repo: crate::files::layout::repo_dir(state_dir),
+            root: canonical(state_dir),
+        }
     }
 
     pub fn state_dir(&self) -> &Path {
@@ -135,29 +135,7 @@ impl StoreDirs {
         &self.repo
     }
 
-    pub fn lock(&self) -> &StoreLock {
-        &self.lock
-    }
-
-    /// Takes the store for changing it ([`StoreLock::exclusive`]).
-    pub fn exclusive(&self) -> Result<Exclusive, PawError> {
-        self.lock.exclusive()
-    }
-
-    /// Takes the store for reading it ([`StoreLock::shared`]).
-    pub fn shared(&self) -> Result<Shared, PawError> {
-        self.lock.shared()
-    }
-}
-
-impl StoreLock {
-    /// The lock of the store whose state directory is `state_dir` (its
-    /// repository at `<state_dir>/repo`).
-    pub fn for_state_dir(state_dir: &Path) -> Self {
-        Self { root: canonical(state_dir) }
-    }
-
-    fn store(&self) -> Lock {
+    fn store_lock(&self) -> Lock {
         Lock { key: self.root.join("#store"), file: Some(self.root.join(crate::files::layout::STORE_LOCK)) }
     }
 
@@ -171,9 +149,9 @@ impl StoreLock {
     }
 
     pub fn exclusive_within(&self, wait: Duration) -> Result<Exclusive, PawError> {
-        let held = acquire(&self.store(), Mode::Exclusive, wait)?;
+        let held = acquire(&self.store_lock(), Mode::Exclusive, wait)?;
         if !held.nested {
-            remove_stale_git_locks(&crate::files::layout::repo_dir(&self.root));
+            remove_stale_git_locks(&self.repo);
         }
         Ok(Exclusive { held: Shared { held }, store: self.clone() })
     }
@@ -184,7 +162,7 @@ impl StoreLock {
     }
 
     pub fn shared_within(&self, wait: Duration) -> Result<Shared, PawError> {
-        Ok(Shared { held: acquire(&self.store(), Mode::Shared, wait)? })
+        Ok(Shared { held: acquire(&self.store_lock(), Mode::Shared, wait)? })
     }
 
     /// Takes the store's fetch lock: one fetch at a time writes objects and
@@ -193,10 +171,14 @@ impl StoreLock {
     /// lock is held by this thread (the order is fetch lock, then store
     /// lock).
     pub(crate) fn fetching(&self, wait: Duration) -> Result<Fetching, PawError> {
-        if holds(&self.store().key).is_some() {
+        if holds(&self.store_lock().key).is_some() {
             return Err(PawError::Store("paw asked for the fetch lock while holding the store".into()));
         }
-        Ok(Fetching { _held: acquire(&self.in_process("fetch"), Mode::Exclusive, wait)? })
+        let held = acquire(&self.in_process("fetch"), Mode::Exclusive, wait)?;
+        if !held.nested {
+            remove_stale_fetch_locks(&self.repo);
+        }
+        Ok(Fetching { _held: held })
     }
 
     /// Takes the store's push lock, held by a send from before it reads the
@@ -204,7 +186,7 @@ impl StoreLock {
     /// time. Like the fetch lock, in this process only (only the app sends)
     /// and never taken while this thread holds the store.
     pub(crate) fn pushing(&self, wait: Duration) -> Result<Pushing, PawError> {
-        if holds(&self.store().key).is_some() {
+        if holds(&self.store_lock().key).is_some() {
             return Err(PawError::Store("paw asked for the push lock while holding the store".into()));
         }
         Ok(Pushing { _held: acquire(&self.in_process("push"), Mode::Exclusive, wait)?, root: self.root.clone() })
@@ -213,7 +195,7 @@ impl StoreLock {
     /// The commit a push of this store has on the network now, if one does
     /// ([`Pushing::sending`]).
     pub(crate) fn being_sent(&self) -> Option<git2::Oid> {
-        SENDING.lock().unwrap_or_else(|p| p.into_inner()).get(&self.root).copied()
+        locked(&SENDING).get(&self.root).copied()
     }
 }
 
@@ -222,13 +204,19 @@ impl StoreLock {
 /// lock. It is a [`Shared`] too, for what reads the store under the lock.
 pub struct Exclusive {
     held: Shared,
-    store: StoreLock,
+    store: StoreDirs,
 }
 
 impl Exclusive {
-    /// Whether this is `store`'s lock.
-    pub fn covers(&self, store: &StoreLock) -> bool {
-        self.store == *store
+    /// The store it holds: what a function given only this writes to.
+    pub fn store(&self) -> &StoreDirs {
+        &self.store
+    }
+
+    /// Whether this is `store`'s lock, for a function that is also given
+    /// the store opened.
+    pub(crate) fn covers(&self, store: &StoreDirs) -> bool {
+        self.store.root == store.root
     }
 }
 
@@ -268,7 +256,7 @@ impl Pushing {
     /// Records `tip` as on the network until the returned guard is
     /// dropped. One push lock per store, so one record.
     pub(crate) fn sending(&self, tip: git2::Oid) -> Sending<'_> {
-        SENDING.lock().unwrap_or_else(|p| p.into_inner()).insert(self.root.clone(), tip);
+        locked(&SENDING).insert(self.root.clone(), tip);
         Sending { pushing: self }
     }
 }
@@ -279,7 +267,7 @@ pub(crate) struct Sending<'p> {
 
 impl Drop for Sending<'_> {
     fn drop(&mut self) {
-        SENDING.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.pushing.root);
+        locked(&SENDING).remove(&self.pushing.root);
     }
 }
 
@@ -298,10 +286,18 @@ struct Gate {
     changed: Condvar,
 }
 
+impl Gate {
+    /// Not [`locked`]: a writer's turn changes two fields. Nothing panics
+    /// between them.
+    fn lock(&self) -> MutexGuard<'_, GateState> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
 static GATES: LazyLock<Mutex<HashMap<PathBuf, Weak<Gate>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn gate(key: &Path) -> Arc<Gate> {
-    let mut gates = GATES.lock().unwrap_or_else(|p| p.into_inner());
+    let mut gates = locked(&GATES);
     if let Some(gate) = gates.get(key).and_then(Weak::upgrade) {
         return gate;
     }
@@ -368,7 +364,7 @@ fn acquire(lock: &Lock, mode: Mode, wait: Duration) -> Result<Held, PawError> {
 }
 
 fn enter(gate: &Gate, mode: Mode, deadline: Instant) -> Result<(), PawError> {
-    let mut state = gate.state.lock().unwrap_or_else(|p| p.into_inner());
+    let mut state = gate.lock();
     if mode == Mode::Exclusive {
         state.writers_waiting += 1;
     }
@@ -401,7 +397,7 @@ fn enter(gate: &Gate, mode: Mode, deadline: Instant) -> Result<(), PawError> {
 }
 
 fn leave(gate: &Gate, mode: Mode) {
-    let mut state = gate.state.lock().unwrap_or_else(|p| p.into_inner());
+    let mut state = gate.lock();
     match mode {
         Mode::Shared => state.readers = state.readers.saturating_sub(1),
         Mode::Exclusive => state.writer = false,
@@ -515,7 +511,7 @@ fn remove_locks_under(dir: &Path, skip: &[PathBuf], depth: usize) {
 /// Removes what a killed fetch left: its private refs' lock files and the
 /// lock files of a pack index it was writing, and `shallow.lock`. Called
 /// with the fetch lock held.
-pub(crate) fn remove_stale_fetch_locks(repo: &Path) {
+fn remove_stale_fetch_locks(repo: &Path) {
     let git = repo.join(".git");
     let _ = std::fs::remove_file(git.join(SHALLOW_LOCK));
     for dir in crate::files::refs::fetched_dirs(&git) {
@@ -538,7 +534,7 @@ mod tests {
     #[test]
     fn a_thread_that_holds_the_lock_gets_a_nested_guard_not_a_deadlock() {
         let dir = tempfile::tempdir().unwrap();
-        let store = StoreLock::for_state_dir(dir.path());
+        let store = StoreDirs::new(dir.path());
         let outer = store.exclusive().unwrap();
         let inner = store.exclusive_within(Duration::ZERO).unwrap();
         let read = store.shared_within(Duration::ZERO).unwrap();
@@ -557,7 +553,7 @@ mod tests {
     #[test]
     fn a_reader_asking_to_write_is_refused_not_deadlocked() {
         let dir = tempfile::tempdir().unwrap();
-        let store = StoreLock::for_state_dir(dir.path());
+        let store = StoreDirs::new(dir.path());
         let _read = store.shared().unwrap();
         assert!(store.exclusive_within(Duration::from_secs(5)).is_err());
     }
@@ -565,7 +561,7 @@ mod tests {
     #[test]
     fn readers_share_and_writers_wait_for_them() {
         let dir = tempfile::tempdir().unwrap();
-        let store = StoreLock::for_state_dir(dir.path());
+        let store = StoreDirs::new(dir.path());
         let reader = store.shared().unwrap();
         let other_reader = std::thread::spawn({
             let store = store.clone();
@@ -592,7 +588,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, b"").unwrap();
         }
-        let held = StoreLock::for_state_dir(dir.path()).exclusive().unwrap();
+        let held = StoreDirs::new(dir.path()).exclusive().unwrap();
         assert!(stale.iter().all(|p| !p.exists()));
         assert!(kept.iter().all(|p| p.exists()));
         assert!(dir.path().join(crate::files::layout::STORE_LOCK).exists());
@@ -600,9 +596,30 @@ mod tests {
     }
 
     #[test]
+    fn taking_the_fetch_lock_removes_what_a_killed_fetch_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StoreDirs::new(dir.path());
+        let git = store.repo_dir().join(".git");
+        let stale = [
+            git.join("shallow.lock"),
+            git.join("refs/paw/fetch/main.lock"),
+            git.join("objects/pack/pack-1.idx.lock"),
+        ];
+        // May be a save's, being written now.
+        let kept = git.join("index.lock");
+        for path in stale.iter().chain([&kept]) {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"").unwrap();
+        }
+        let _fetching = store.fetching(Duration::ZERO).unwrap();
+        assert!(stale.iter().all(|p| !p.exists()));
+        assert!(kept.exists());
+    }
+
+    #[test]
     fn a_push_in_flight_is_seen_from_another_thread() {
         let dir = tempfile::tempdir().unwrap();
-        let store = StoreLock::for_state_dir(dir.path());
+        let store = StoreDirs::new(dir.path());
         assert_eq!(store.being_sent(), None);
         let pushing = store.pushing(Duration::ZERO).unwrap();
         let tip = git2::Oid::hash_object(git2::ObjectType::Blob, b"tip").unwrap();
@@ -624,8 +641,12 @@ mod tests {
     #[test]
     fn a_guard_covers_its_own_store_only() {
         let (one, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let held = StoreLock::for_state_dir(one.path()).exclusive().unwrap();
-        assert!(held.covers(&StoreLock::for_state_dir(one.path())));
-        assert!(!held.covers(&StoreLock::for_state_dir(other.path())));
+        let held = StoreDirs::new(one.path()).exclusive().unwrap();
+        assert!(held.covers(&StoreDirs::new(one.path())));
+        assert!(!held.covers(&StoreDirs::new(other.path())));
+        // One directory is one store, whatever path leads to it.
+        let link = other.path().join("link");
+        std::os::unix::fs::symlink(one.path(), &link).unwrap();
+        assert!(held.covers(&StoreDirs::new(&link)));
     }
 }

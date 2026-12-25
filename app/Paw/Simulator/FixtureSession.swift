@@ -8,14 +8,14 @@ import Foundation
 /// the held PIN. `-pawFixture 1` (`FixtureLaunch`), the gallery and the
 /// unit tests' `Fixture` all open the store here.
 ///
-/// `writable` sets the store up the way a real one is, so it can be
-/// written: the core's simulated git host serves it and setup runs to the
-/// end against it (`SimRemote.setUpStore`), which pins the key's public
-/// half and accepts every `.gpg-id`. Saving then needs no key and no
-/// network, as on a real store, and each change is an unpushed commit on
-/// top of what was downloaded. Setup uses a simulated key of its own with
-/// the same key material and no touch, so the key the screens use keeps
-/// its PIN tries and touches.
+/// The store is set up the way a real one is: the core's simulated git
+/// host serves it and setup runs to the end against it
+/// (`SimRemote.setUpStore`), which pins the key's public half and accepts
+/// every `.gpg-id`. Saving then needs no key and no network, as on a real
+/// store, and each change is an unpushed commit on top of what was
+/// downloaded. Setup uses a simulated key of its own with the same key
+/// material and no touch, so the key the screens use keeps its PIN tries
+/// and touches.
 ///
 /// `-pawSimRecipients` changes who can open `work/` (`Recipients`).
 struct FixtureSession {
@@ -57,44 +57,36 @@ struct FixtureSession {
     /// The fixture on `platform`. `keyLog` writes the key log into the
     /// fixture's own folder, so Settings › Key diagnostics shows it.
     @MainActor
-    init(on platform: Platform, writable: Bool, keyLog: Bool = false) throws {
+    init(on platform: Platform, keyLog: Bool = false) throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("paw-fixture-\(UUID().uuidString)", isDirectory: true)
         let copiesDir = root.appendingPathComponent("window", isDirectory: true)
         try FileManager.default.createDirectory(at: copiesDir, withIntermediateDirectories: true)
         let stateDir = root.appendingPathComponent("state", isDirectory: true).path
-        let writing: StoreSession.Writing?
-        if writable {
-            writing = try Self.setUp(stateDir: stateDir)
-        } else {
-            try writeFixtureStore(dir: storeRepoDir(stateDir: stateDir))
-            writing = nil
-        }
+        try Self.setUp(stateDir: stateDir)
         // Settings' AutoFill sections work on the fixture's own state; its
         // entries never reach the system's suggestions.
-        let autoFill = writable ? AutoFillSuggestions(stateDir: stateDir, submit: { _ in Task {} }) : nil
+        let autoFill = AutoFillSuggestions(stateDir: stateDir, submit: { _ in Task {} })
         session = try StoreSession(StoreSession.Parts(
             stateDir: stateDir, copies: platform.copies(in: copiesDir), clock: platform.clock,
             pasteboardLifetime: platform.pasteboardLifetime,
             keyPort: platform.keyPort(keyLog: keyLog ? root.path : nil), keys: platform.keys,
-            writing: writing, gitHub: nil, autoFill: autoFill, setUp: nil))
+            gitHub: nil, autoFill: autoFill, setUp: nil))
     }
 
-    private static func setUp(stateDir: String) throws -> StoreSession.Writing {
+    private static func setUp(stateDir: String) throws {
         try FileManager.default.createDirectory(atPath: stateDir, withIntermediateDirectories: true)
         let key = SimulatedKey(pin: pin, touchRequired: false, touchTimeoutMs: 1_000)
         let host = try SimRemote.start(key: key)
         SimRemoteHandle.shared.register(host, key: key)
         try host.setUpStore(key: key, pin: pin, stateDir: stateDir)
-        let sync = Result { try StoreSync.open(stateDir: stateDir) }
-        if let mode = LaunchArgument.simRecipients.string.flatMap(Recipients.init(rawValue:)), case .success = sync {
+        if let mode = LaunchArgument.simRecipients.string.flatMap(Recipients.init(rawValue:)) {
             try host.giveWorkItsOwnKeys(key: key, pin: pin, stateDir: stateDir, missingKey: mode == .missing)
         }
         if LaunchArgument.simPairings.bool {
             SimulatedSitePairings.seed(stateDir: stateDir)
         }
         SimRemoteHandle.shared.storeReady(repoDir: storeRepoDir(stateDir: stateDir))
-        return StoreSession.Writing(writer: StoreWriter.open(stateDir: stateDir), sync: sync)
     }
 }
 
@@ -131,12 +123,10 @@ extension FixtureSession {
     /// A new entry with a typed password, saved from the add form as its
     /// Save does once it knows who can open the folder.
     static func add(_ name: String, folder: String, in model: AppModel) async throws {
-        guard let edits = model.storeSession.edits else {
-            throw Stuck(errorDescription: "The fixture store can't be written.")
-        }
+        let edits = model.storeSession.edits
         let form = edits.addForm(folder: folder)
-        form.name = name
-        form.password = "Typed-pass-42"
+        form.texts.name = name
+        form.texts.password = "Typed-pass-42"
         form.changed()
         try await waitUntil("who can open \(folder)") { form.folderWritable != nil }
         guard form.canSave else {

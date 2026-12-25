@@ -15,7 +15,7 @@ use crate::fingerprint::Fingerprint;
 use crate::lock::StoreDirs;
 use crate::files::layout;
 use crate::key::enrolment::save_enrolment;
-use crate::key::{CardInfo, KeyError, KeyIdentity, KeySession, KeyTouch, PinKdfStatus};
+use crate::key::{KeyError, KeyIdentity, KeySession, KeyTouch};
 use crate::recipients::Access;
 use crate::ssh::SshPublicKey;
 use crate::store::PassStore;
@@ -32,8 +32,6 @@ use crate::remote::{PortFallback, RemoteFailure};
 pub struct KeySummary {
     /// Manufacturer and serial, e.g. "0006:12345678".
     pub ident: String,
-    /// The SSH public key line to add to the git host.
-    pub ssh_public_key: String,
     pub decryption_fingerprint: Fingerprint,
     pub authentication_touch: KeyTouch,
     pub decryption_touch: KeyTouch,
@@ -85,20 +83,11 @@ crate::fault::workflow_error!(SetupError);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Enum)]
 pub enum UnusableKeyReason {
-    /// Its PIN KDF is one paw cannot follow. No PIN was sent to it.
-    /// `detail` says what the card asked for, when known.
-    #[error("this key uses a PIN setting (KDF) that paw doesn't support yet. paw has not sent it the PIN, so no try was used")]
-    PinKdfUnsupported { detail: Option<String> },
-    #[error("it has no authentication key, so it cannot log in to a git host")]
-    NoAuthenticationKey,
-    /// Its authentication key is `algorithm` ("RSA", …), and paw logs in
-    /// with Ed25519 only.
-    #[error("its authentication key is {algorithm}, not Ed25519")]
-    AuthenticationKeyNotEd25519 { algorithm: String },
-    #[error("it has no decryption key")]
-    NoDecryptionKey,
-    #[error("this is not the key read at the start of setup; plug that one in")]
-    NotTheKeyRead,
+    /// It has a PIN KDF paw cannot follow, no decryption key, or no
+    /// authentication key paw can log in with: the error any key task would
+    /// end with.
+    #[error("{error}")]
+    Key { error: KeyError },
     #[error("the key read from the card does not match its fingerprint")]
     CardKeyMismatch,
 }
@@ -196,7 +185,6 @@ impl SetupKey {
     fn summary(&self) -> KeySummary {
         KeySummary {
             ident: self.ident.clone(),
-            ssh_public_key: self.ssh.authorized_key(),
             decryption_fingerprint: self.decryption.clone(),
             authentication_touch: self.authentication_touch,
             decryption_touch: self.decryption_touch,
@@ -379,8 +367,8 @@ pub struct SetupFlow {
     unconfirmed: Option<(StoreAddress, PresentedHostKey)>,
 }
 
-fn remove_dir(path: &Path, _held: &crate::lock::Exclusive) -> Result<(), SetupError> {
-    match std::fs::remove_dir_all(path) {
+fn remove_repo(held: &crate::lock::Exclusive) -> Result<(), SetupError> {
+    match std::fs::remove_dir_all(held.store().repo_dir()) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(failed(format!("could not remove the unfinished download: {e}"))),
@@ -417,6 +405,7 @@ impl SetupFlow {
         let pairs = self.saved.pairs();
         let pairs = pairs.iter().map(|(name, value)| (*name, value.as_str()));
         values::write(&self.store.state_dir().join(layout::SETUP), pairs).map_err(failed)?;
+        debug_assert_eq!(Saved::load(&self.store).ok().map(|s| s.step()), Some(self.saved.step()));
         Ok(self.state())
     }
 
@@ -427,7 +416,7 @@ impl SetupFlow {
     }
 
     fn restart_download(&mut self, reached: Reached) -> Result<(), SetupError> {
-        remove_dir(self.store.repo_dir(), &self.exclusive()?)?;
+        remove_repo(&self.exclusive()?)?;
         self.go(Saved::NeedPin(reached)).map(drop)
     }
 
@@ -501,29 +490,15 @@ impl SetupFlow {
         }
     }
 
-    /// [`Setup::read_key_from_session`], with the session's `pin_kdf`.
-    pub fn read_key_from(
-        &mut self,
-        info: &CardInfo,
-        ssh: Result<&SshPublicKey, KeyError>,
-        pin_kdf: PinKdfStatus,
-    ) -> Result<SetupState, SetupError> {
+    /// [`Setup::read_key_from_session`].
+    pub fn read_key_from(&mut self, session: &KeySession) -> Result<SetupState, SetupError> {
         self.expect(&[Step::ReadKey, Step::Address], "read the key")?;
-        if !pin_kdf.supported {
-            return Err(SetupError::UnusableKey { reason: UnusableKeyReason::PinKdfUnsupported { detail: pin_kdf.detail } });
-        }
+        let unusable = |error| SetupError::UnusableKey { reason: UnusableKeyReason::Key { error } };
+        session.supported_kdf().map_err(unusable)?;
+        let info = session.card_info();
         // A key with neither is named by its missing decryption key.
-        let Some(decryption) = info.decryption_fingerprint.clone() else {
-            return Err(SetupError::UnusableKey { reason: UnusableKeyReason::NoDecryptionKey });
-        };
-        let ssh = ssh.map_err(|error| SetupError::UnusableKey {
-            reason: match error {
-                KeyError::AuthenticationKeyNotEd25519 { algorithm } => {
-                    UnusableKeyReason::AuthenticationKeyNotEd25519 { algorithm }
-                }
-                _ => UnusableKeyReason::NoAuthenticationKey,
-            },
-        })?;
+        let decryption = info.decryption_fingerprint.clone().ok_or_else(|| unusable(KeyError::NoDecryptionKey))?;
+        let ssh = session.ssh_key().map_err(unusable)?;
         self.go(Saved::Address(SetupKey {
             ident: info.ident.clone(),
             ssh: ssh.clone(),
@@ -571,7 +546,7 @@ impl SetupFlow {
 
     pub fn forget_host_key(&mut self) -> Result<SetupState, SetupError> {
         let reached = self.reached(&[Step::CheckHost, Step::NeedPin], "forget the host's key")?;
-        self.known_hosts().forget(&self.exclusive()?, &reached.address)?;
+        KnownHosts::forget(&self.exclusive()?, &reached.address)?;
         self.go(Saved::CheckHost(reached))
     }
 
@@ -603,7 +578,7 @@ impl SetupFlow {
     pub(crate) fn begin_download(&mut self) -> Result<(sync::Remote, StoreDirs), SetupError> {
         let reached = self.reached(&[Step::NeedPin], "download")?;
         let remote = self.remote(&reached.address)?;
-        remove_dir(self.store.repo_dir(), &self.exclusive()?)?;
+        remove_repo(&self.exclusive()?)?;
         self.go(Saved::Cloning(reached))?;
         Ok((remote, self.store.clone()))
     }
@@ -636,13 +611,13 @@ impl SetupFlow {
             self.restart_download(reached)?;
             return Err(e);
         }
-        save_address(&self.store, &self.exclusive()?, &reached.address).map_err(failed)?;
+        save_address(&self.exclusive()?, &reached.address).map_err(failed)?;
         self.entries = self.entry_count();
         self.go(Saved::TestDecrypt(reached))
     }
 
     fn wrong_repository(&mut self, reached: Reached, why: SetupError) -> Result<SetupState, SetupError> {
-        remove_dir(self.store.repo_dir(), &self.exclusive()?)?;
+        remove_repo(&self.exclusive()?)?;
         self.go(Saved::Address(reached.key))?;
         Err(why)
     }
@@ -688,13 +663,10 @@ impl SetupFlow {
     ) -> Result<SetupState, SetupError> {
         let reached = self.reached(&[Step::TestDecrypt], "finish the key check")?;
         let read = &reached.key.decryption;
-        if identity.decryption_fingerprint.as_ref() != Some(read) {
-            return Err(SetupError::UnusableKey { reason: UnusableKeyReason::NotTheKeyRead });
-        }
         // The key about to be trusted for every future save must be the very
-        // key whose fingerprint the card reported, not merely one handed in
-        // alongside it.
-        if Fingerprint::of(card_key) != *read {
+        // key whose fingerprint the card reported at the start, not merely
+        // one handed in alongside it.
+        if identity.decryption_fingerprint.as_ref() != Some(read) || Fingerprint::of(card_key) != *read {
             return Err(SetupError::UnusableKey { reason: UnusableKeyReason::CardKeyMismatch });
         }
         // The keyring and the enrolment change as one critical section.
@@ -705,7 +677,7 @@ impl SetupFlow {
         let ciphertext = crate::store::read::read_entry(store.repo_dir(), &entry).map_err(SetupError::from)?;
         keyring.bind_card_for_opened_entry(&held, &fingerprint, &entry, &ciphertext).map_err(write_failed)?;
         keyring.accept_all_recipients_at_setup(&held).map_err(write_failed)?;
-        save_enrolment(store, &held, identity).map_err(SetupError::from)?;
+        save_enrolment(&held, identity).map_err(SetupError::from)?;
         drop(held);
         self.go(Saved::Done(reached, entry))
     }
@@ -795,7 +767,7 @@ impl Setup {
     /// Ed25519 authentication key) is refused here with `UnusableKey`,
     /// before any PIN is asked.
     pub fn read_key_from_session(&self, session: Arc<KeySession>) -> Result<SetupState, SetupError> {
-        self.flow().read_key_from(session.card_info(), session.ssh_key(), session.pin_kdf())
+        self.flow().read_key_from(&session)
     }
 
     /// "I expected this change", on the changed-host-key screen: forgets

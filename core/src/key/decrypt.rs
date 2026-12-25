@@ -13,23 +13,12 @@ use zeroize::Zeroizing;
 
 use super::session::{CardJob, CardStop, Halt, card_error};
 use super::task::TaskSide;
-use super::{KeyError, KeySlot};
+use super::KeyError;
+use super::card::KeySlot;
 use crate::fingerprint::Fingerprint;
 use crate::recipients::{self, Access};
 
 use crate::entry::MAX_PLAINTEXT_BYTES;
-
-fn read_capped(from: &mut impl Read, out: &mut Vec<u8>) -> Result<(), String> {
-    Read::take(from, MAX_PLAINTEXT_BYTES + 1)
-        .read_to_end(out)
-        .map_err(|e| e.to_string())?;
-    if out.len() as u64 > MAX_PLAINTEXT_BYTES {
-        use zeroize::Zeroize;
-        out.zeroize();
-        return Err("it holds more text than any password entry should".into());
-    }
-    Ok(())
-}
 
 fn unreadable(detail: impl std::fmt::Display) -> KeyError {
     KeyError::EntryUnreadable { detail: detail.to_string() }
@@ -112,7 +101,22 @@ impl<'a> Plan<'a> {
     }
 
     /// Decrypts the entry with the unwrapped session key. No card.
-    pub(crate) fn finish(mut self, session_key: PlainSessionKey) -> Result<Zeroizing<Vec<u8>>, KeyError> {
+    pub(crate) fn finish(self, session_key: PlainSessionKey) -> Result<Zeroizing<Vec<u8>>, KeyError> {
+        let plaintext = self.read_capped(session_key)?;
+        if plaintext.len() as u64 > MAX_PLAINTEXT_BYTES {
+            return Err(KeyError::DecryptFailed { detail: "it holds more text than any password entry should".into() });
+        }
+        Ok(plaintext)
+    }
+
+    /// Whether the unwrapped session key decrypts the entry, whatever it
+    /// holds and however much. What was read is wiped.
+    pub(crate) fn check(self, session_key: PlainSessionKey) -> Result<(), KeyError> {
+        self.read_capped(session_key).map(drop)
+    }
+
+    /// The decrypted bytes, cut one past [`MAX_PLAINTEXT_BYTES`].
+    fn read_capped(mut self, session_key: PlainSessionKey) -> Result<Zeroizing<Vec<u8>>, KeyError> {
         let failed = |e: pgp::errors::Error| KeyError::DecryptFailed { detail: e.to_string() };
         self.edata.decrypt(&session_key).map_err(failed)?;
         drop(session_key);
@@ -121,8 +125,9 @@ impl<'a> Plan<'a> {
             decrypted = decrypted.decompress().map_err(failed)?;
         }
         let mut plaintext = Zeroizing::new(Vec::new());
-        read_capped(&mut decrypted, &mut plaintext)
-            .map_err(|detail| KeyError::DecryptFailed { detail })?;
+        Read::take(&mut decrypted, MAX_PLAINTEXT_BYTES + 1)
+            .read_to_end(&mut plaintext)
+            .map_err(|e| KeyError::DecryptFailed { detail: e.to_string() })?;
         Ok(plaintext)
     }
 }

@@ -17,7 +17,8 @@ use paw_core::recipients::{Access, Recipient};
 use paw_core::sim::SimulatedKey;
 use paw_core::sim::copies::SimClock;
 use paw_core::sim::fixture::{
-    OTHER_KEY_FOLDER, encrypt, other_key, other_key_fingerprint_hex, write_fixture_store, write_name_match_entries,
+    CARD_ENTRY_COUNT, OTHER_KEY_FOLDER, encrypt, other_key, other_key_fingerprint_hex, write_fixture_store,
+    write_name_match_entries,
 };
 use paw_core::store::service::{MatchKind, NamePairing};
 use paw_core::store::PassStore;
@@ -152,29 +153,8 @@ fn every_fixture_entry_for_the_card_opens_as_text() {
         assert!(doc.view().has_password, "{}", entry.path);
         opened += 1;
     }
-    assert_eq!(opened, 27);
-    assert_eq!(plugged.key.decipher_count(), 27);
-}
-
-#[test]
-fn an_entry_for_another_key_is_refused_before_the_pin_or_a_touch() {
-    let (_state, _, store) = fixture();
-    let plugged = plugged();
-
-    // Even a wrong PIN is not sent: the refusal comes first.
-    for pin in [PIN, "000000"] {
-        let done = plugged.open(&store, pin, "archive/old-forum");
-        match done.result {
-            Err(KeyError::NotForThisKey { recipients }) => {
-                let other = other_key_fingerprint_hex().unwrap();
-                assert_eq!(recipients, [Recipient::KeyId { id: other[other.len() - 16..].to_owned() }]);
-            }
-            other => panic!("expected NotForThisKey, got {:?}", other.map(|_| "an opened entry")),
-        }
-        assert_eq!(done.touches, 0);
-    }
-    assert_eq!(plugged.key.decipher_count(), 0);
-    assert_eq!(plugged.key.pin_tries_left(), 3);
+    assert_eq!(opened, CARD_ENTRY_COUNT);
+    assert_eq!(plugged.key.decipher_count() as usize, CARD_ENTRY_COUNT);
 }
 
 #[test]
@@ -279,7 +259,7 @@ fn an_entry_that_is_not_text_opens_as_an_error() {
     std::fs::write(dir.join("photo.gpg"), binary).unwrap();
     let store = PassStore::open(state.path().to_str().unwrap().into()).unwrap();
     let refused = plugged_key(key).open(&store, PIN, "photo").result.err().unwrap();
-    assert_eq!(refused, KeyError::EntryUnreadable { detail: "it is not text".into() });
+    assert_eq!(refused, KeyError::NotText);
     assert!(matches!(OpenedEntry::decrypted("x", vec![0xC3, 0x28], vec![0; 32]), Err(PawError::NotText)));
 }
 

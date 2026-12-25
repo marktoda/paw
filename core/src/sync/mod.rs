@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use git2::{AutotagOption, Direction, FetchOptions, PushOptions, RemoteCallbacks, Repository};
 
 pub use history::{ChangeKind, KeptBoth};
-pub use integrate::{IntegrateReport, Integration, RecipientsChange, Replaced, accept_replaced_remote};
+pub use integrate::{IntegrateReport, Integration, accept_replaced_remote, remote_replaced};
 pub use transport::{ConnectError, Connection, HostKeyPin, PresentedHostKey, Remote, ServerKey, scan_host_key};
 
 use crate::PawError;
@@ -178,12 +178,11 @@ pub(crate) fn fetch_into<T, E: From<PawError>>(
     store_wait: impl FnOnce() -> Duration,
     transfer: impl FnOnce(&Repository) -> Result<T, E>,
 ) -> Result<(T, Exclusive), E> {
-    let fetching = store.dirs.lock().fetching(fetch_wait)?;
-    crate::lock::remove_stale_fetch_locks(store.dirs.repo_dir());
+    let fetching = store.dirs.fetching(fetch_wait)?;
     let repo = &store.repo;
     delete_fetched_refs(repo, &fetched_refs(repo)?);
     let transferred = transfer(repo)?;
-    let held = store.dirs.lock().exclusive_within(store_wait())?;
+    let held = store.dirs.exclusive_within(store_wait())?;
     publish_fetched(&held, store, &fetching)?;
     Ok((transferred, held))
 }
@@ -212,7 +211,7 @@ fn delete_fetched_refs(repo: &Repository, fetched: &[(String, git2::Oid)]) {
 /// The ref updates are the critical section, so the store lock is held,
 /// as is the fetch lock that wrote them.
 fn publish_fetched(held: &Exclusive, store: &OpenStore, _fetching: &Fetching) -> Result<(), PawError> {
-    debug_assert!(held.covers(store.dirs.lock()));
+    debug_assert!(held.covers(&store.dirs));
     let repo = &store.repo;
     let fetched = fetched_refs(repo)?;
     for (name, target) in &fetched {
@@ -299,8 +298,7 @@ pub fn clone_with_transfer(
     };
     let short = refs::short(&branch).ok_or_else(|| PawError::Git(format!("unexpected default branch {branch}")))?;
     let tip = repo.refname_to_id(&refs::remote_tracking(short)).map_err(git_err)?;
-    let tree = repo.find_commit(tip).map_err(git_err)?.tree_id();
-    let refused = guard::check_tree(repo, tree).map_err(git_err)?;
+    let refused = guard::check_commit(repo, tip).map_err(git_err)?;
     if !refused.is_empty() {
         return Ok(Cloned::Refused(refused));
     }
@@ -327,15 +325,15 @@ pub fn refused_remote(dirs: &StoreDirs) -> Result<Vec<RefusedPath>, Fault> {
     let Ok(tip) = repo.refname_to_id(&refs::remote_tracking(&short)) else {
         return Ok(Vec::new());
     };
-    let tree = repo.find_commit(tip).map_err(git_err)?.tree_id();
-    Ok(guard::check_tree(repo, tree).map_err(git_err)?)
+    Ok(guard::check_commit(repo, tip).map_err(git_err)?)
 }
 
 /// Before a change waiting to be sent is taken back: refused if a push
 /// that includes it (`removed`, or a later change built on it) is on the
 /// network now, as taking it back would only appear to work.
-pub(crate) fn check_not_being_sent(_held: &Exclusive, store: &OpenStore, removed: git2::Oid) -> Result<(), SyncError> {
-    let Some(sending) = store.dirs.lock().being_sent() else {
+pub(crate) fn check_not_being_sent(held: &Exclusive, store: &OpenStore, removed: git2::Oid) -> Result<(), SyncError> {
+    debug_assert!(held.covers(&store.dirs));
+    let Some(sending) = store.dirs.being_sent() else {
         return Ok(());
     };
     if sending == removed || store.repo.graph_descendant_of(sending, removed).unwrap_or(true) {
@@ -426,9 +424,9 @@ pub(crate) fn push_tip(
     // brings `origin/<branch>` to the remote's tip and the next integrate
     // moves last-seen.
     if outcome.is_ok()
-        && let Ok(held) = store.dirs.lock().exclusive_within(record_wait)
+        && let Ok(held) = store.dirs.exclusive_within(record_wait)
     {
-        let _ = record_push(&held, repo, &short, tip);
+        let _ = record_push(&held, store, &short, tip);
     }
     drop(sending);
     outcome
@@ -437,7 +435,9 @@ pub(crate) fn push_tip(
 /// After a push of `tip`: the remote's branch is there now. Moves
 /// `origin/<short>` and the last-seen ref to it, unless another sync has
 /// already moved them past it.
-fn record_push(_held: &Exclusive, repo: &Repository, short: &str, tip: git2::Oid) -> Result<(), PawError> {
+fn record_push(held: &Exclusive, store: &OpenStore, short: &str, tip: git2::Oid) -> Result<(), PawError> {
+    debug_assert!(held.covers(&store.dirs));
+    let repo = &store.repo;
     for name in [refs::remote_tracking(short), refs::last_seen(short)] {
         let current = repo.refname_to_id(&name).ok();
         let further = match current {

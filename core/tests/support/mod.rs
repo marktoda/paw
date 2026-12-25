@@ -6,24 +6,29 @@
 // Each test binary uses its own part of this.
 #![allow(dead_code)]
 
+pub mod gpg;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
+use paw_core::fingerprint::Fingerprint;
+use paw_core::lock::StoreDirs;
 use paw_core::sim::remote::{self, SimRemote, SimRemoteContents, SimRemoteOptions};
 use paw_core::sync::Remote;
+use paw_core::write::{Draft, Keyring, WriteStore};
 
 /// A phone's store in a temporary state directory, as setup lays it out:
 /// the clone goes in its `repo/`.
 pub struct Phone {
     _state: tempfile::TempDir,
-    pub store: paw_core::lock::StoreDirs,
+    pub store: StoreDirs,
 }
 
 impl Phone {
     pub fn new() -> Self {
         let state = tempfile::tempdir().unwrap();
-        let store = paw_core::lock::StoreDirs::new(state.path());
+        let store = StoreDirs::new(state.path());
         Self { _state: state, store }
     }
 
@@ -35,6 +40,68 @@ impl Phone {
     pub fn state(&self) -> &Path {
         self.store.state_dir()
     }
+}
+
+/// A store cloned from a bare repository, and its state directory around it
+/// (as setup lays it out: `state/repo`), whose `.gpg-id` files are accepted.
+pub struct Store {
+    pub root: tempfile::TempDir,
+    pub state: PathBuf,
+    pub repo: PathBuf,
+}
+
+/// A store whose top `.gpg-id` is `gpg_id`, with `files` committed.
+pub fn store_with(gpg_id: &str, files: &[(&str, &[u8])]) -> Store {
+    let root = tempfile::tempdir().unwrap();
+    let bare = root.path().join("bare.git");
+    git(root.path(), &["init", "--quiet", "--bare", "--initial-branch=main", bare.to_str().unwrap()]);
+    let seed = root.path().join("seed");
+    git(root.path(), &["clone", "--quiet", bare.to_str().unwrap(), seed.to_str().unwrap()]);
+    for (path, contents) in [(".gpg-id", gpg_id.as_bytes())].iter().chain(files) {
+        let file = seed.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, contents).unwrap();
+    }
+    git(&seed, &["add", "-A"]);
+    git(&seed, &["commit", "--quiet", "-m", "The store."]);
+    git(&seed, &["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+
+    let state = root.path().join("state");
+    let repo = state.join(paw_core::files::layout::REPO);
+    git(root.path(), &["clone", "--quiet", bare.to_str().unwrap(), repo.to_str().unwrap()]);
+    let store = Store { root, state, repo };
+    store.keyring().accept_all_recipients_at_setup(&store.dirs().exclusive().unwrap()).unwrap();
+    store
+}
+
+impl Store {
+    pub fn write(&self) -> WriteStore {
+        WriteStore::open(&self.state)
+    }
+
+    pub fn dirs(&self) -> StoreDirs {
+        StoreDirs::new(&self.state)
+    }
+
+    pub fn keyring(&self) -> Keyring {
+        Keyring::open(&self.dirs()).unwrap()
+    }
+
+    pub fn file(&self, entry: &str) -> Vec<u8> {
+        std::fs::read(self.repo.join(format!("{entry}.gpg"))).unwrap()
+    }
+
+    /// Pins `key` as setup pins the card's key.
+    pub fn pin(&self, key: &pgp::packet::PublicKey) -> Fingerprint {
+        self.keyring().pin_card_key(&self.dirs().exclusive().unwrap(), key).unwrap()
+    }
+}
+
+pub fn new_entry(folder: &str, name: &str, password: &str) -> Draft {
+    let mut draft = Draft::new(folder);
+    draft.set_name(name);
+    draft.set_password(password);
+    draft
 }
 
 /// Adds to the pinned recipients in `state_dir` the record that the
@@ -74,6 +141,14 @@ fn isolated(mut command: Command) -> Command {
         .env("GIT_COMMITTER_NAME", "Desktop")
         .env("GIT_COMMITTER_EMAIL", "desktop@example.com");
     command
+}
+
+/// A port nothing listens on, held (bound, not listening) until it is
+/// dropped so that no other test can listen there meanwhile.
+pub fn closed_port() -> (u16, tokio::net::TcpSocket) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    (socket.local_addr().unwrap().port(), socket)
 }
 
 /// A public key line for a host key the server does not hold.
@@ -200,6 +275,13 @@ fn desktop_change_at(bare: &Path, path: &str, create: impl FnOnce(&Path)) {
     git(work.path(), &["add", path]);
     git(work.path(), &["commit", "--quiet", "-m", &format!("Add {path} from the desktop.")]);
     git(work.path(), &["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+}
+
+/// The person reads who can open `folder` now, and accepts it.
+pub fn accept_recipients(store: &paw_core::lock::StoreDirs, folder: &str) -> Result<(), paw_core::write::WriteError> {
+    let store = paw_core::write::WriteStore::open(store.state_dir());
+    let shown: Vec<String> = store.folder_recipients(folder)?.lines.into_iter().map(|l| l.line).collect();
+    store.accept_recipients(folder, &shown)
 }
 
 /// Moves `from` to `to` (full paths) as the edit form does: an edit of the

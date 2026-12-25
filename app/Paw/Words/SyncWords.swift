@@ -67,6 +67,12 @@ extension SyncFailure {
             nextStep = sentences(StoreBusyWords.nextStep, waiting)
             details = []
             pill = notDone
+        case .Fault(.refused(let paths)):
+            self.kind = .nameTaken
+            problem = "The name of a waiting change is taken"
+            nextStep = "Discard the change, or rename the other one on a computer."
+            details = paths.map { "\($0.path): \(refusedWords($0))" }
+            pill = "\(notDone) \u{00B7} name taken"
         case .BeingSent, .NotWaiting, .QueueKeptChanging:
             self.kind = .other
             problem = Self.couldNot(kind)
@@ -104,11 +110,11 @@ extension SyncFailure {
             nextStep = sentences("Check your connection.", waiting)
             details = [message]
             pill = "Offline"
-        case .hostKeyChanged(let host, let expected, let presented, _):
-            self.kind = .hostKeyChanged
+        case .hostKeyChanged(let host, let expected, let presented, let bundled):
+            self.kind = .hostKeyChanged(bundled: bundled)
             problem = hostIdentityChanged(host)
-            nextStep = "Sync is stopped and nothing was sent. If the server's admin confirms the change, "
-                + "remove the store in Settings and set it up again."
+            nextStep = HostKeyWords.changed(
+                host: host, bundled: bundled, forgetting: "tap Forget server key in Settings")
             details = [HostKeyWords.expected(expected.joined(separator: " or ")), HostKeyWords.presented(presented)]
             pill = "Sync stopped \u{00B7} Review"
         case .keyNotAccepted:

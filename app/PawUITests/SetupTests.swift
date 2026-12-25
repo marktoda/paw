@@ -8,80 +8,9 @@ import XCTest
 final class SetupTests: PawUITestCase {
     // MARK: Helpers
 
-    /// `keep` keeps what earlier launches set up; otherwise setup starts
-    /// from nothing. The key's touch timeout is the long one: a test about
-    /// the timeout ends it with `timeOutTheTouch()`.
-    private func launch(appearance: String = "light", remote: String? = nil, keep: Bool = false,
-                        extra: [String] = []) {
-        var arguments = ["-pawSetup", "1", "-pawAppearance", appearance] + keyArguments()
-        if keep { arguments += ["-pawSetupKeep", "1"] }
-        if let remote { arguments += ["-pawSimRemote", remote] }
-        app.launchArguments = arguments + extra
-        app.launch()
-    }
-
-    /// Welcome, "Your key", then the address screen.
-    private func toAddress(shots: Bool = false) {
-        expect("setup-welcome")
-        if shots { snapshot("welcome") }
-        tap("setup-start")
-        expect("setup-your-key")
-        expectText("key-serial", contains: "serial")
-        if shots { snapshot("your-key") }
-        tapUntilGone("key-continue")
-        expect("repo-address")
-    }
-
-    /// Types the simulated host's address and trusts its key.
-    private func toDownload(shots: Bool = false) {
-        tap("simulated-address")
-        expectText("address-reading", contains: "Connects to 127.0.0.1 as git")
-        if shots { snapshot("address") }
-        tap("address-connect")
-        expect("setup-confirm-host")
-        expect("host-fingerprint")
-        if shots { snapshot("confirm-host") }
-        tap("host-trust")
-        expect("setup-download")
-        if shots { snapshot("download") }
-    }
-
-    /// Download: the PIN once (unless held), a touch for the login.
-    private func download(pin: Bool = true, shots: Bool = false) {
-        tap("download-start")
-        if pin {
-            enterPin(Self.pin)
-        }
-        expect("touch-prompt")
-        if shots { snapshot("download-touch") }
-        tapSimulated("simulated-touch")
-        if shots {
-            // What follows the touch: the clone with its progress ("412 of
-            // 1,240 · 1.2 MB"), or Done if the fixture has already arrived.
-            snapshot("download-progress")
-        }
-        expect("setup-check", timeout: 60)
-    }
-
-    /// The key check: no PIN (it is held), one touch.
-    private func check(shots: Bool = false) {
-        if shots { snapshot("check") }
-        tap("check-start")
-        expect("touch-prompt")
-        expectAbsent("pin-field", "The PIN typed for the download should still be held")
-        touchTheKey()
-        expect("setup-done")
-    }
-
-    private func setUpFully(shots: Bool = false) {
-        toAddress(shots: shots)
-        toDownload(shots: shots)
-        download(shots: shots)
-        check(shots: shots)
-        expectText("done-count", contains: "29 passwords")
-        if shots { snapshot("done") }
-        tap("done-open")
-        expect("home-title")
+    /// Setup against a host that misbehaves (`SimRemoteMode`).
+    private func launch(remote: String) {
+        launchSetup(extra: ["-pawSimRemote", remote])
     }
 
     /// Empties the address field: the cursor goes to the end, then one
@@ -99,8 +28,8 @@ final class SetupTests: PawUITestCase {
     // MARK: The whole way
 
     func testAFullSetupAsksForThePinOnceAndEndsOnHomeWithTheStoresFolders() {
-        launch()
-        setUpFully(shots: true)
+        launchSetup()
+        setUpStore(shots: true)
         expectText("folder-bank", contains: "bank, folder, 3 passwords")
         expectText("folder-web", contains: "web, folder, 6 passwords")
         snapshot("home")
@@ -116,12 +45,12 @@ final class SetupTests: PawUITestCase {
     // MARK: Relaunching
 
     func testARelaunchAfterTheDownloadResumesAtTheKeyCheck() {
-        launch()
-        toAddress()
-        toDownload()
-        download()
+        launchSetup()
+        setupToAddress()
+        setupToDownload()
+        setupDownload()
         app.terminate()
-        launch(keep: true)
+        launchSetup(keep: true)
         expect("setup-check")
         expectText("check-count", contains: "29 passwords")
         // A new launch holds no PIN, so the check asks for it, then a touch.
@@ -134,8 +63,8 @@ final class SetupTests: PawUITestCase {
     // MARK: The address
 
     func testTheAddressLineSaysWherePawWillConnectAndALongAddressWraps() {
-        launch()
-        toAddress()
+        launchSetup()
+        setupToAddress()
         let field = expect("repo-address")
         let oneLine = field.frame.height
         // A long address wraps in the field instead of being cut off.
@@ -164,8 +93,8 @@ final class SetupTests: PawUITestCase {
     // MARK: What goes wrong
 
     func testABadAddressShowsTheProblemInlineAndStays() {
-        launch()
-        toAddress()
+        launchSetup()
+        setupToAddress()
         let field = expect("repo-address")
         field.tap()
         field.typeText("password-store")
@@ -177,7 +106,7 @@ final class SetupTests: PawUITestCase {
     }
 
     func testAKeyWithAPinSettingPawCannotFollowIsRefusedBeforeAnyPin() {
-        launch(extra: ["-pawSimKdf", "unsupported"])
+        launchSetup(extra: ["-pawSimKdf", "unsupported"])
         expect("setup-welcome")
         tap("setup-start")
         expectText("error-row", contains: "paw doesn't support this key's PIN setting yet")
@@ -192,7 +121,7 @@ final class SetupTests: PawUITestCase {
     func testAKeyThatFailsToBeReadShowsWhyAndTryAgainReadsIt() {
         // Dark here: a cheap screen to see in both.
         // The key is read at launch and again on Set up: both fail.
-        launch(appearance: "dark", extra: ["-pawSimAttachFails", "2"])
+        launchSetup(appearance: "dark", extra: ["-pawSimAttachFails", "2"])
         expect("setup-welcome")
         tap("setup-start")
         expectText("error-row", contains: "paw couldn't read your key")
@@ -208,7 +137,7 @@ final class SetupTests: PawUITestCase {
 
     func testAHostThatDoesNotKnowTheKeyShowsTheKeyToAddBeforeAnyPin() {
         launch(remote: "refuseKey")
-        toAddress()
+        setupToAddress()
         tap("simulated-address")
         tap("address-connect")
         tap("host-trust", on: "setup-confirm-host")
@@ -226,8 +155,8 @@ final class SetupTests: PawUITestCase {
 
     func testARepositoryTheHostDoesNotHaveSaysNoStoreAtThatAddress() {
         launch(remote: "repositoryNotFound")
-        toAddress()
-        toDownload()
+        setupToAddress()
+        setupToDownload()
         // The host says so only after the key's login: PIN and touch.
         tap("download-start")
         enterPin(Self.pin)
@@ -242,7 +171,7 @@ final class SetupTests: PawUITestCase {
 
     func testAChangedHostKeyIsRefusedAndAnExpectedChangeIsConfirmedAgain() {
         launch(remote: "changedHostKey")
-        toAddress()
+        setupToAddress()
         tap("simulated-address")
         tap("address-connect")
         let first = expect("host-fingerprint").label
@@ -280,8 +209,8 @@ final class SetupTests: PawUITestCase {
 
     func testADroppedConnectionOffersARetryThatSucceeds() {
         launch(remote: "dropMidClone")
-        toAddress()
-        toDownload()
+        setupToAddress()
+        setupToDownload()
         tap("download-start")
         enterPin(Self.pin)
         touchTheKey()
@@ -297,9 +226,9 @@ final class SetupTests: PawUITestCase {
     }
 
     func testATouchTimeoutDuringTheDownloadSaysNothingWasDownloadedAndRetriesWithoutThePin() {
-        launch()
-        toAddress()
-        toDownload()
+        launchSetup()
+        setupToAddress()
+        setupToDownload()
         tap("download-start")
         enterPin(Self.pin)
         timeOutTheTouch()
@@ -314,9 +243,9 @@ final class SetupTests: PawUITestCase {
     }
 
     func testCancelDuringTheDownloadLeavesNothingHalfDownloaded() {
-        launch()
-        toAddress()
-        toDownload()
+        launchSetup()
+        setupToAddress()
+        setupToDownload()
         tap("download-start")
         enterPin(Self.pin)
         expect("touch-prompt")

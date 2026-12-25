@@ -16,7 +16,9 @@ struct SyncFailure: Equatable {
     enum Kind: Equatable {
         /// No network, or the host can't be reached. Not an error to scold.
         case offline
-        case hostKeyChanged
+        /// `bundled`: paw ships with the host's keys, so Settings can't
+        /// forget them.
+        case hostKeyChanged(bundled: Bool)
         case keyNotAccepted
         /// A rule on the server refused the update.
         case pushRefused
@@ -24,6 +26,8 @@ struct SyncFailure: Equatable {
         case remoteKeptMoving
         /// The remote holds something paw will not check out.
         case refusedRemote
+        /// A waiting change has a name the server now uses.
+        case nameTaken
         /// Cancel in the key sheet. Said quietly; the pill does not change.
         case cancelled
         case other
@@ -37,6 +41,7 @@ struct SyncFailure: Equatable {
     /// Raw text from the host or the library, under "Details".
     var details: [String] = []
     let pill: String
+    let at = Date()
 
     /// The step the inline row offers after it.
     enum Step: Equatable {
@@ -47,7 +52,7 @@ struct SyncFailure: Equatable {
     /// `nil` after a cancel, which offers nothing.
     var step: Step? {
         switch kind {
-        case .hostKeyChanged: .openSettings
+        case .hostKeyChanged(bundled: false): .openSettings
         case .cancelled: nil
         default: .tryAgain
         }
@@ -142,13 +147,17 @@ struct SyncSummary: Identifiable, Equatable {
     var recipientsChanged: [String] = []
     /// Entries whose Face ID copy ended because their text changed.
     var endedCopies: [String] = []
+    /// It says more than which entries came in. A background check leaves
+    /// such a sync for the next one in front.
+    let needsALook: Bool
 
     init(origin: Origin, report: IntegrateReport) {
         self.origin = origin
+        needsALook = reportNeedsALook(report: report)
         keptBoth = report.keptBoth
         keptLocal = report.keptLocal
         droppedDeletes = report.droppedDeletes
-        recipientsChanged = report.recipientsChanged.map { gpgIdFolder(path: $0.path) }
+        recipientsChanged = report.recipientsChanged.map(gpgIdFolder(path:))
         // Entries the report already explains are said there instead.
         var explained = Set(keptLocal + droppedDeletes)
         for pair in keptBoth {
@@ -167,12 +176,7 @@ struct SyncSummary: Identifiable, Equatable {
         added.count + changed.count + removed.count
     }
 
-    var needsALook: Bool {
-        !(keptBoth.isEmpty && keptLocal.isEmpty && droppedDeletes.isEmpty && recipientsChanged.isEmpty)
-    }
-
     var isEmpty: Bool {
-        entryCount == 0 && keptBoth.isEmpty && keptLocal.isEmpty && droppedDeletes.isEmpty
-            && recipientsChanged.isEmpty
+        entryCount == 0 && !needsALook
     }
 }

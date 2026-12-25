@@ -4,8 +4,7 @@ import SwiftUI
 /// Settings › AutoFill: whether paw is turned on as a password provider,
 /// and the way to turn it on.
 struct AutoFillSettingsSection: View {
-    /// The set-up store's suggestions; `nil` for a fixture.
-    let suggestions: AutoFillSuggestions?
+    let suggestions: AutoFillSuggestions
     @Environment(\.scenePhase) private var scenePhase
     @State private var enabled: Bool?
     /// iOS's own prompt was refused (or not shown): the button then opens
@@ -58,7 +57,7 @@ struct AutoFillSettingsSection: View {
         enabled = now
         // Turned on in Settings since: write the suggestions now.
         if now, was == false {
-            suggestions?.republish()
+            suggestions.republish()
         }
     }
 
